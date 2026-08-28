@@ -2,9 +2,9 @@ import { Command } from "commander";
 import { loadConfig, peekConfig, DEFAULT_BASE_URL } from "./config.js";
 import { ApiError } from "./api/client.js";
 import { parseOutputFormat } from "./output.js";
-import { runProjectList, runProjectRename } from "./commands/project.js";
+import { runProjectCreate, runProjectDelete, runProjectList, runProjectRename } from "./commands/project.js";
 import { runFormFields, runFormSchema } from "./commands/form.js";
-import { runCashFlowList } from "./commands/cashflow.js";
+import { runCashFlowAdd, runCashFlowDelete, runCashFlowList, runCashFlowUpdate } from "./commands/cashflow.js";
 import { runValuationAdd, runValuationDelete, runValuationDetail, runValuationList, runValuationUpdate } from "./commands/valuation.js";
 import { runLoginSend, runLoginVerify, runLoginStatus, runLoginClear } from "./commands/login.js";
 
@@ -60,6 +60,16 @@ export function buildProgram(): Command {
       const config = loadConfig();
       await runProjectRename(config, options);
     });
+  project
+    .command("delete")
+    .description("删除项目（高危不可逆；默认 dry-run，删除前确认编号存在且唯一，删除后复读）")
+    .requiredOption("--project-no <no>", "项目编号（由 project list 查得）")
+    .option("--apply", "显式授权删除", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runProjectDelete(config, options);
+    });
+
   const form = program.command("form").description("工作流表单模型");
   form
     .command("schema")
@@ -106,6 +116,57 @@ export function buildProgram(): Command {
         endDate: parseDate(options.endDate, "--end-date"),
         dealDate: options.dealDate ? parseDate(options.dealDate, "--deal-date") : undefined,
         output: parseOutputFormat(options.output),
+      });
+    });
+
+  cashflow
+    .command("add")
+    .description("新增现金流记录（multipart 契约；默认 dry-run）")
+    .requiredOption("--counter-party-id <id>", "交易对手 ID（直投项目即项目编号）")
+    .requiredOption("--counter-party-full-name <name>", "交易对手全称（项目列表 companyName）")
+    .requiredOption("--deal-date <date>", "交易日期 yyyy-MM-dd")
+    .requiredOption("--deal-amt <amount>", "交易金额")
+    .requiredOption("--counter-cash-flow-type <code>", "现金流类型编码（如 18）")
+    .requiredOption("--entity-id <id>", "资金主体编号（如基金/主体 projectNo）")
+    .requiredOption("--entity-full-name <name>", "资金主体全称")
+    .requiredOption("--entity-account-no <no>", "资金主体账户号")
+    .requiredOption("--counter-party-account-no <no>", "对手方账户号")
+    .option("--counter-party-account-name <name>", "对手方账户名称（仅预览展示）")
+    .option("--account-type <code>", "账户类型编码（抓包固定 2=托管户）", "2")
+    .option("--remark <text>", "备注", "")
+    .option("--apply", "显式授权写入", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runCashFlowAdd(config, {
+        ...options,
+        dealDate: parseDate(options.dealDate, "--deal-date"),
+      });
+    });
+  cashflow
+    .command("update")
+    .description("按 id 安全修改现金流金额（除金额外全字段取服务器当前值；默认 dry-run）")
+    .requiredOption("--counter-party-id <id>", "交易对手 ID（直投项目即项目编号）")
+    .requiredOption("--cash-flow-id <id>", "现金流记录 id（由 cashflow list 查得）", (value) => parsePositiveInt(value, "--cash-flow-id", 1))
+    .requiredOption("--from <amount>", "当前金额，用于并发校验")
+    .requiredOption("--to <amount>", "目标金额")
+    .option("--apply", "显式授权写入", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runCashFlowUpdate(config, options);
+    });
+
+  cashflow
+    .command("delete")
+    .description("按 id 删除现金流记录（高危不可逆；默认 dry-run，--expect-date 并发保护）")
+    .requiredOption("--counter-party-id <id>", "交易对手 ID（直投项目即项目编号）")
+    .requiredOption("--cash-flow-id <id>", "现金流记录 id（由 cashflow list 查得）", (value) => parsePositiveInt(value, "--cash-flow-id", 1))
+    .option("--expect-date <date>", "预期交易日期 yyyy-MM-dd，与服务器当前值不符时拒绝（并发保护）")
+    .option("--apply", "显式授权删除", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runCashFlowDelete(config, {
+        ...options,
+        expectDate: options.expectDate ? parseDate(options.expectDate, "--expect-date") : undefined,
       });
     });
 

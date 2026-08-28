@@ -121,7 +121,7 @@ describe("extractLoginToken", () => {
   const JWT = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ0aW1lIjoxNzg3ODIzMDEwNDcwLCJvcGVyTm8iOiJ0ZXN0In0.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
   it("从顶层或嵌套 data 提取 JWT token", () => {
-    expect(extractLoginToken({ token: JWT, operNo: "zhuanban6" }).token).toBe(JWT);
+    expect(extractLoginToken({ token: JWT, operNo: "demoOper" }).token).toBe(JWT);
     expect(extractLoginToken({ data: { token: JWT } }).token).toBe(JWT);
     expect(extractLoginToken({ sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT } }).token).toBe(JWT);
   });
@@ -129,11 +129,11 @@ describe("extractLoginToken", () => {
   it("operNo 从 bodyBusi 提取（生产登录响应契约）", () => {
     const result = extractLoginToken({
       sysRspHead: { code: "00000000000" },
-      bodyBusi: { token: JWT, operNo: "zhuanban6", alias: "专班", userRole: "1", opInfoKey: "MCMC_LOGINzhuanban6" },
+      bodyBusi: { token: JWT, operNo: "demoOper", alias: "演示员", userRole: "1", opInfoKey: "MCMC_LOGINdemoOper" },
     });
-    expect(result.operNo).toBe("zhuanban6");
-    expect(result.alias).toBe("专班");
-    expect(result.opInfoKey).toBe("MCMC_LOGINzhuanban6");
+    expect(result.operNo).toBe("demoOper");
+    expect(result.alias).toBe("演示员");
+    expect(result.opInfoKey).toBe("MCMC_LOGINdemoOper");
   });
 
   it("非 JWT 或缺失 token 拒绝", () => {

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import type { BizData, Envelope } from "./types.js";
 import type { InvestConfig } from "../config.js";
 
@@ -20,6 +21,8 @@ export class ApiError extends Error {
 }
 
 const TIMEOUT_MS = 30_000;
+/** 业务响应统一成功的内部标记（respCode="8000" + respMsg="成功"）。 */
+export const BIZ_SUCCESS_RESP_CODE = "8000";
 
 export function buildCookieHeader(config: InvestConfig): string {
   const parts: string[] = [];
@@ -171,4 +174,82 @@ export function extractList(data: BizData, candidates: string[]): Record<string,
     }
   }
   return [];
+}
+
+// ---------- multipart/form-data（现金流写入接口契约，2026-08-28 生产抓包确认） ----------
+
+export interface MultipartPart {
+  name: string;
+  value: string;
+}
+
+/** 生成随机 boundary（与浏览器 WebKitFormBoundary 同构，服务端按 boundary 解析）。 */
+export function buildMultipartBoundary(): string {
+  return `----InvestCliFormBoundary${randomBytes(12).toString("hex")}`;
+}
+
+/** 按浏览器契约序列化 multipart body：每个 part 用 \r\n 分隔，Content-Disposition 仅含 name。 */
+export function buildMultipartBody(parts: MultipartPart[], boundary: string): string {
+  const segments = parts.map((part) =>
+    `--${boundary}\r\nContent-Disposition: form-data; name="${part.name}"\r\n\r\n${part.value}\r\n`,
+  );
+  return `${segments.join("")}--${boundary}--\r\n`;
+}
+
+/**
+ * multipart 写请求：与 postJson 同样的鉴权头 + envelope/伪成功校验。
+ * 现金流 addInvestorCashFlow/editInvestorCashFlow 走此通道（URL query 带 headers 提示，服务端契约要求）。
+ */
+export async function postMultipart<T = BizData>(
+  config: InvestConfig,
+  path: string,
+  query: string,
+  parts: MultipartPart[],
+  options: PostJsonOptions = {},
+): Promise<Envelope<T>> {
+  const boundary = buildMultipartBoundary();
+  const body = buildMultipartBody(parts, boundary);
+  const headers = {
+    ...buildHeaders(config),
+    "Content-Type": `multipart/form-data; boundary=${boundary}`,
+  };
+  const doFetch = options.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await doFetch(`${config.baseUrl}${path}?${query}`, {
+      method: "POST",
+      headers,
+      body,
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new ApiError(`请求超时（${options.timeoutMs ?? TIMEOUT_MS}ms）：POST ${path}`);
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ApiError(`网络请求失败：POST ${path} ${redact(message, [config.token, config.jsessionId])}`, { httpStatus: 0 });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const text = await response.text();
+  let parsed: Envelope<T> | null = null;
+  try {
+    parsed = JSON.parse(text) as Envelope<T>;
+  } catch {
+    parsed = null;
+  }
+  if (!response.ok || !parsed) {
+    throw new ApiError(`HTTP ${response.status} ${response.statusText}：POST ${path} ${redact(text.slice(0, 500), [config.token, config.jsessionId])}`, {
+      httpStatus: response.status,
+    });
+  }
+  if (parsed.code !== undefined && parsed.code !== 200) {
+    const message = redact(String(parsed.msg ?? ""), [config.token, config.jsessionId]);
+    throw new ApiError(`顶层 code=${parsed.code} ${message}`.trim(), { httpStatus: response.status });
+  }
+  return parsed;
 }

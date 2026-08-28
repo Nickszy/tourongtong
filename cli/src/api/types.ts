@@ -88,6 +88,28 @@ export interface DirectProjectFormModelQuery {
   projectNo: string;
 }
 
+/** 新增直投项目计划（model/create flowType=2；默认 dry-run，--apply 才写入）。 */
+export interface ProjectCreatePlan {
+  mode: "dry-run" | "apply";
+  projectName: string;
+  companyFullName: string;
+  companySection: string;
+  companyNo: string;
+  establishDate: string;
+  registeredCapital: string;
+  place: string[];
+  projectCharge: string;
+}
+
+/** 项目删除计划（deleteProjectInfoByIds；高危不可逆，默认 dry-run，--apply 才执行）。 */
+export interface ProjectDeletePlan {
+  mode: "dry-run" | "apply";
+  projectNo: string;
+  projectName: string;
+  companyName: string;
+  projectProgress: string;
+}
+
 export interface DirectProjectFormModelData extends BizData {
   bpmFormData?: BpmFormData | null;
   formJsonData?: FormJsonData | null;
@@ -184,6 +206,41 @@ export interface CashFlowDetail {
   remark?: string | null;
   updateTime?: string | null;
   [key: string]: unknown;
+}
+
+/** 现金流新增计划（addInvestorCashFlow multipart；默认 dry-run，--apply 才写入）。 */
+export interface CashFlowAddPlan {
+  mode: "dry-run" | "apply";
+  counterPartyId: string;
+  dealDate: string;
+  dealAmt: string;
+  counterCashFlowType: string;
+  entityId: string;
+  entityFullName: string;
+  entityAccountNo: string;
+  counterPartyAccountNo: string;
+  counterPartyAccountName?: string;
+  remark: string;
+}
+
+/** 现金流修改计划（editInvestorCashFlow multipart；默认 dry-run，--apply 才写入）。 */
+export interface CashFlowUpdatePlan {
+  mode: "dry-run" | "apply";
+  counterPartyId: string;
+  cashFlowId: number;
+  dealDate: string;
+  from: string;
+  to: string;
+  counterCashFlowType: string;
+}
+
+/** 现金流删除计划（deleteInvestorCashFlow；默认 dry-run，--apply 才执行）。 */
+export interface CashFlowDeletePlan {
+  mode: "dry-run" | "apply";
+  counterPartyId: string;
+  cashFlowId: number;
+  dealDate: string;
+  dealAmt: string;
 }
 
 export interface ValuationRecord {

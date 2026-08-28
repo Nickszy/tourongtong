@@ -277,14 +277,14 @@ describe("匿名登录请求契约（生产登录页 /gate/web/）", () => {
 
   it("login 提交 phone+msgCode+loginType=01，operNo/token 从 bodyBusi 提取", async () => {
     const { fetchImpl, getInit } = gateCapture({
-      body: { sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT, operNo: "zhuanban6" } },
+      body: { sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT, operNo: "demoOper" } },
     });
     const result = await loginWithMsgCode(anonConfig, "13800001111", "123456", { fetchImpl });
     const headers = getInit()?.headers as Record<string, string>;
     expect(headers["Cookie"]).toBeUndefined();
     expect(JSON.parse(String(getInit()?.body))).toEqual({ phone: "13800001111", msgCode: "123456", loginType: "01" });
     expect(result.token).toBe(JWT);
-    expect(result.operNo).toBe("zhuanban6");
+    expect(result.operNo).toBe("demoOper");
   });
 
   it("登录成功但 bodyBusi 缺 operNo 时返回空串（由命令层拒绝保存）", async () => {

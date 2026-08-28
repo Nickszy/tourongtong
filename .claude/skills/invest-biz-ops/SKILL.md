@@ -61,7 +61,48 @@ npm run cli -- project list \
 - 列表真实响应在 `data.dataList`；`--output` 可选 `table | json | csv`。
 - 用 `--project-name` 模糊筛选。若命中多条，向用户展示编号+名称列表，要求明确唯一一条后再做写操作。
 
-### 2. 项目改名（安全写操作）
+### 2. 新增直投项目（高危写操作，flowType=2）
+
+**接口契约（2026-08-28 生产前端抓包确认）**：`POST /online/form/workflow/model/create`，body `{stepFlag:"", flowType:"2", projectNo:"", formJson, originFormJson}`。formJson 为绑定键值对（项目简称两键同值：`im_project_base_info_a1.project_name` 与 `im_sub_project_info_a1.sub_project_name`），originFormJson 为原始 vModel 值。项目编号由服务端生成（形如 `<服务端生成编号>`，17 位时间戳编号）。
+
+```bash
+# dry-run 预览
+npm run cli -- project create \
+  --project-name "示例项目A" \
+  --company-full-name "示例被投企业股份有限公司" \
+  --company-no 20260101120000001 \
+  --company-section 2 \
+  --establish-date 1995-08-22 \
+  --registered-capital 46491.984 \
+  --place "12,1201,120104" \
+  --project-charge '["用户ID","组织ID","operNo"]'
+# 用户明确确认后写入
+npm run cli -- project create ... --apply
+```
+
+- `--company-no` 来自系统「选择企业」步骤生成的编号（企业雷达选企后返回）。
+- `--company-section` 企业板块编码（抓包样例 `"2"`=深主板）；`--place` 省/市/区三级编码逗号分隔。
+- `--project-charge` 负责人三元组 JSON（用户 ID/组织 ID/operNo，与页面「项目负责人」一致）。
+- 同名项目服务端拒绝（HTTP 500「项目名称已存在，不允许重复添加」）。
+- 行业/来源按空数组、融资历史与附件不携带；写后 `project list` 复读确认新项目编号。
+- **高危**：真实创建项目并进入储备流程，必须用户明确确认后才能 `--apply`。
+
+### 3. 项目删除（高危，deleteProjectInfoByIds）
+
+**接口契约（2026-08-28 生产前端抓包确认）**：`POST /investManage/project/deleteProjectInfoByIds`，普通 JSON，body `{projectNos:["<编号>"], operatorId, token}`——`projectNos` 为数组支持批量，CLI 每次只删一个以防误操作。
+
+```bash
+# 预览（确认编号存在且唯一，展示名称/企业/进度）
+npm run cli -- project delete --project-no <编号>
+# 用户明确确认后正式执行
+npm run cli -- project delete --project-no <编号> --apply
+```
+
+- 删除不可逆；执行前必须向用户展示目标项目（编号/名称/企业/进度）并获明确确认。
+- 删除后自动复读项目列表，确认该编号消失，否则报错提示人工检查。
+- 删除前用 `project delete`（不带 --apply）预览确认目标；该命令已在测试项目上完整验证闭环（创建→删除→列表复核）。
+
+### 4. 项目改名（安全写操作）
 
 **流程（必须按序执行）：**
 
@@ -86,7 +127,7 @@ npm run cli -- project rename \
 - 只改“项目简称”，不修改被投企业名称、成员、行业、附件等。
 - `--from` 与当前名称不符、双键不一致、复读失败时均会拒绝，属于正常保护。
 
-### 3. 查询工作流表单模型
+### 5. 查询工作流表单模型
 
 ```bash
 npm run cli -- form schema --flow-type 2          # 直投项目储备（新增）表单
@@ -94,9 +135,9 @@ npm run cli -- form fields --flow-type 2 --output table
 ```
 
 - 直投项目**详情/编辑**表单：`stepFlag=direct-project-detail, flowType=11`（改名内部使用）。
-- 直投项目**储备/新增**表单：`flowType=2`（提交走 `model/create`，尚未封装，见“待验证”）。
+- 直投项目**储备/新增**表单：`flowType=2`（提交走 `model/create`，已封装见第 2 节）。
 
-### 4. 查询现金流
+### 6. 查询现金流
 
 ```bash
 # 全量（推荐默认）：省略 --counter-cash-flow-type 即查询该对手方全部类型
@@ -117,14 +158,53 @@ npm run cli -- cashflow list \
 - `--counter-cash-flow-type` **可选**：省略或传空串 `""` = 查询该对手方全量现金流（实测接口接受空串并返回全部类型），推荐默认不带，避免因类型编码对不上而漏查。
 - 现金流类型编码字典在生产库 `ims_cash_flow_relation`（字段 `counter_cash_flow_type_value` / `cash_flow_type_value`），仓库内无静态映射；实测直投项目常见编码如 `2`、`3-1`、`3-2`。带编码查询前如不确定取值，先不带编码拉全量核对。
 
-### 5. 查询估值 / 估值详情
+### 7. 新增/修改/删除现金流
+
+**接口契约（2026-08-28 生产前端抓包确认）**：新增/修改走 `POST /investManage/investManagerCashFlow/addInvestorCashFlow`（新增）与 `editInvestorCashFlow`（修改），`Content-Type: multipart/form-data`，两个 part：`imsCashFlowDetails`（JSON 字符串）+ `modelFlag`（直投项目为 "2"）。新增时 `id` 为空串；修改时 `id` 为数字主键（`cashflow list` 查得），且修改不传 `cashFlowType` 键（只传 `counterCashFlowType`）。**删除**走 `POST /investManage/investManagerCashFlow/deleteInvestorCashFlow`，普通 JSON（非 multipart），body 为嵌套对象 `{"imsCashFlowDetails":{"id":<数字>,"counterPartyType":"10"},"operatorId","token"}`。
+
+```bash
+# 新增（dry-run 预览 → 确认后 --apply）
+npm run cli -- cashflow add \
+  --counter-party-id <项目编号> \
+  --counter-party-full-name "<对手方全称>" \
+  --deal-date 2026-08-28 \
+  --deal-amt 100 \
+  --counter-cash-flow-type 18 \
+  --entity-id <资金主体编号> \
+  --entity-full-name "<资金主体全称>" \
+  --entity-account-no "<主体账户号>" \
+  --counter-party-account-no "<对手方账户号>" \
+  --remark "备注"
+npm run cli -- cashflow add ... --apply
+
+# 修改金额（除金额外全字段取服务器当前值；--from 并发校验）
+npm run cli -- cashflow update \
+  --counter-party-id <项目编号> \
+  --cash-flow-id <id> \
+  --from 100 --to 300
+npm run cli -- cashflow update ... --apply
+
+# 删除（高危不可逆；--expect-date 并发保护 → 用户确认后 --apply）
+npm run cli -- cashflow delete \
+  --counter-party-id <项目编号> \
+  --cash-flow-id <id> \
+  --expect-date <该记录交易日期>
+npm run cli -- cashflow delete ... --apply
+```
+
+- 必填上下文（资金主体 entityId/entityFullName/entityAccountNo、对手方账户）从既有记录或系统页面获取；缺失即拒绝写入。
+- `accountType` 默认 "2"（托管户，抓包固定值）；`entityType=7`、`counterPartyType=10`、`prohibitedValue=1` 由命令按契约固定提交。
+- 写后复读：新增确认同日期同金额记录出现并返回新 id；修改确认金额更新且日期未漂移；删除确认该 id 消失且项目记录总数恰好减 1。
+- **删除不可逆**：执行前必须向用户展示目标记录（id/日期/金额）并获明确确认；已实测全链路（新增 id=90322 → 修改 100→300 → 删除，列表恢复原样）。
+
+### 8. 查询估值 / 估值详情
 
 ```bash
 npm run cli -- valuation list --project-no <项目编号>
 npm run cli -- valuation detail --project-no <项目编号> --valuation-id <id>
 ```
 
-### 7. 修改估值（安全写操作）
+### 9. 修改估值
 
 **接口契约（2026-08-28 生产前端抓包 + 实机复核确认）**：估值四个交易码的真实语义：
 
@@ -139,7 +219,7 @@ npm run cli -- valuation detail --project-no <项目编号> --valuation-id <id>
 
 - 同日期同方法**新增**会被服务端拒绝（`respMsg: "该估值日期已存在该估值方法！"`，注意这是「伪成功」响应：`success:true` + `code:"000000"` 但 `respCode` 为交易码回显——CLI 的 `assertBizSuccess` 已识别并报错）。
 - 更新 body 必须带全字段：`valuedDate / remark / projectNo / valuationMethod / currency / fundingRound / companyValuation / shareHoldingRatio / projectValuation / liquidityDiscount / majorShareholder / isLeadInstructor / coInvestorName / isValuationAdjustmentTriggered / preValuation / realizedProfit / netBookValue / id`。缺 `id` 会变成新增。
-- **IMPV0004 删除已封装为 `valuation delete`**（高危不可逆，dry-run + `--expect-date` 并发保护 + 删除后复读确认总数恰好减 1）；仅用于确认可删的记录，删除前先向用户二次确认。
+- **IMPV0004 删除已封装为 `valuation delete`**（高危不可逆，dry-run + `--expect-date` 并发保护 + 删除后复读确认总数恰好减 1；见第 11 节）；仅用于确认可删的记录，删除前先向用户二次确认。
 
 **命令内置三重保护：**
 
@@ -172,7 +252,7 @@ npm run cli -- valuation update \
 - 写响应快照存 `cli/snapshots/IMPV0002-response-<项目编号>.json`（已 gitignore）供事后核对。
 - apply 后若报「同日期记录数不为 1」，说明可能产生了重复数据，必须人工在系统页面核实处理，不要重复执行。
 
-### 8. 新增估值（安全写操作）
+### 10. 新增估值
 
 ```bash
 # dry-run 预览
@@ -189,7 +269,7 @@ npm run cli -- valuation add ... --apply
 - 目标日期下已有任一记录时拒绝新增（提示改用 `valuation update`）。
 - 除日期/方法/金额外其余字段按默认值提交；写后复读确认日期唯一、金额一致，并返回新记录 id。
 
-### 9. 删除估值（高危，IMPV0004）
+### 11. 删除估值
 
 ```bash
 # dry-run 预览（--expect-date 为并发保护，与该记录估值日期不符时拒绝）
@@ -208,11 +288,9 @@ npm run cli -- valuation delete ... --apply
 
 以下接口在生产前端已确认存在，但 CLI 尚未做成安全命令。**不要绕过 CLI 自行请求这些写接口**；如需使用，先在 `tourongtong/cli` 按“读取完整回显 → 只改目标字段 → 保存 → 复读校验”的模式实现并补测试：
 
-- **新增直投项目**：`/online/form/workflow/model/create`（`flowType=2`，直投项目储备表单）及新增草稿 `saveData`。新增与”保存草稿/提交审批”的业务差异、必填字段、返回项目编号位置待验证。
 - **修改项目其他字段**：复用 `saveData` 完整回传模式可扩展，但每个字段需先确认绑定键与取值口径。
-- **现金流的修改/删除**：写接口交易码与请求契约未抓包确认（现金流列表 `pageInvestorCashFlow` 返回的记录含 `id`，理论上可按 id 定位，但没有契约前不得猜测封装）。
-- **估值删除（IMPV0004）**：已封装为 `valuation delete`（见第 9 节），高危操作照常遵循 dry-run + 用户确认。
-- **现金流写入**、**子基金/投资主体**的对应操作。
+- **流程提交审批**：`nodeChange`（流程节点切换）已见抓包但未封装。
+- **子基金/投资主体**的对应操作。
 
 ## 常见错误
 

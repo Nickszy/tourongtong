@@ -1,4 +1,4 @@
-import { assertBizSuccess, postJson } from "./client.js";
+import { assertBizSuccess, postJson, postMultipart } from "./client.js";
 import { extractList } from "./client.js";
 import type { BpmFormData, BizData, CashFlowDetail, CashFlowQuery, DirectProjectFormModelData, DirectProjectFormModelQuery, Envelope, FormFieldConfig, FormJsonData, FormModelQuery, PageProjectQuery, ParsedFormModel, SaveDirectProjectFormQuery, SubProjectInfoData, SubProjectInfoQuery, ValuationQuery, ValuationRecord } from "./types.js";
 import type { InvestConfig } from "../config.js";
@@ -429,6 +429,209 @@ export async function deleteValuationById(config: InvestConfig, id: number, opti
     mkdirSync(snapshotDir, { recursive: true });
     writeFileSync(
       join(snapshotDir, `IMPV0004-response-id-${id}.json`),
+      JSON.stringify(envelope, null, 2),
+      { mode: 0o600 },
+    );
+  } catch {
+    // 快照失败不影响主流程
+  }
+  return envelope.data as BizData;
+}
+
+// ---------- 现金流写入（addInvestorCashFlow / editInvestorCashFlow，2026-08-28 生产抓包确认） ----------
+
+/**
+ * 现金流写入请求体（imsCashFlowDetails part 的 JSON 结构，与抓包逐字段对应）。
+ * - 新增：id 为空串 ""；修改：id 为数字（pageInvestorCashFlow 返回的主键）。
+ * - 修改时生产前端不传 cashFlowType 键（只传 counterCashFlowType），新增时两者都传。
+ * - fileList 新增/修改均为 []；prohibitedValue=1、accountType="2" 为抓包固定值。
+ */
+export interface CashFlowWriteBody {
+  id: number | "";
+  dealDate: string;
+  dealAmt: string;
+  transactionAmount?: string;
+  counterPartyId: string;
+  counterPartyType: string;
+  counterPartyFullName?: string;
+  counterPartyAccountNo: string;
+  entityId: string;
+  entityType: string;
+  entityFullName: string;
+  entityAccountNo: string;
+  counterCashFlowType: string;
+  cashFlowType?: string;
+  accountType: string;
+  prohibitedValue: number;
+  remark: string;
+  fileList: unknown[];
+}
+
+/** 现金流写入响应快照（已 gitignore）。 */
+async function snapshotCashFlowWrite(action: "add" | "edit", counterPartyId: string, envelope: Envelope<BizData>): Promise<void> {
+  try {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const snapshotDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "snapshots");
+    mkdirSync(snapshotDir, { recursive: true });
+    writeFileSync(
+      join(snapshotDir, `cashflow-${action}-response-${counterPartyId}.json`),
+      JSON.stringify(envelope, null, 2),
+      { mode: 0o600 },
+    );
+  } catch {
+    // 快照失败不影响主流程
+  }
+}
+
+/**
+ * 新增现金流（multipart）。契约：URL query `headers={"Content-Type":"multipart/form-data"}`；
+ * part1 imsCashFlowDetails=JSON（id:""），part2 modelFlag="2"。
+ */
+export async function addInvestorCashFlow(config: InvestConfig, body: CashFlowWriteBody, modelFlag: string, options?: PostJsonOptions): Promise<BizData> {
+  const query = encodeURIComponent('{"Content-Type":"multipart/form-data"}');
+  const envelope = await postMultipart<BizData>(
+    config,
+    "/investManage/investManagerCashFlow/addInvestorCashFlow",
+    `headers=${query}`,
+    [
+      { name: "imsCashFlowDetails", value: JSON.stringify(body) },
+      { name: "modelFlag", value: modelFlag },
+    ],
+    options,
+  );
+  assertBizSuccess(envelope.data, [config.token, config.jsessionId]);
+  await snapshotCashFlowWrite("add", body.counterPartyId, envelope);
+  return envelope.data as BizData;
+}
+
+/** 修改现金流（multipart，与新增同构但必须带数字 id；生产前端修改时不传 cashFlowType 键）。 */
+export async function editInvestorCashFlow(config: InvestConfig, body: CashFlowWriteBody, modelFlag: string, options?: PostJsonOptions): Promise<BizData> {
+  if (typeof body.id !== "number" || !Number.isInteger(body.id) || body.id <= 0) {
+    throw new Error("修改现金流必须带正整数 id（pageInvestorCashFlow 返回的主键），拒绝写入");
+  }
+  const query = encodeURIComponent('{"Content-Type":"multipart/form-data"}');
+  const envelope = await postMultipart<BizData>(
+    config,
+    "/investManage/investManagerCashFlow/editInvestorCashFlow",
+    `headers=${query}`,
+    [
+      { name: "imsCashFlowDetails", value: JSON.stringify(body) },
+      { name: "modelFlag", value: modelFlag },
+    ],
+    options,
+  );
+  assertBizSuccess(envelope.data, [config.token, config.jsessionId]);
+  await snapshotCashFlowWrite("edit", body.counterPartyId, envelope);
+  return envelope.data as BizData;
+}
+
+/**
+ * 删除现金流（deleteInvestorCashFlow，高危不可逆，2026-08-28 生产抓包确认）。
+ * 契约：普通 JSON（非 multipart），body `{imsCashFlowDetails:{id, counterPartyType:"10"}}`。
+ * 仅允许用于 CLI 自建的测试记录（调用方负责核对 id 归属与快照）；
+ * 删除后调用方必须复读列表确认：该 id 消失且记录总数恰好减 1。
+ */
+export async function deleteInvestorCashFlow(config: InvestConfig, id: number, options?: PostJsonOptions): Promise<BizData> {
+  const envelope = await postJson<BizData>(config, "/investManage/investManagerCashFlow/deleteInvestorCashFlow", {
+    imsCashFlowDetails: {
+      id,
+      counterPartyType: "10",
+    },
+    operatorId: config.operatorId,
+    token: config.token,
+  }, options);
+  assertBizSuccess(envelope.data, [config.token, config.jsessionId]);
+  // 保存写响应快照（已 gitignore），用于事后核对接口真实返回。
+  try {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const snapshotDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "snapshots");
+    mkdirSync(snapshotDir, { recursive: true });
+    writeFileSync(
+      join(snapshotDir, `cashflow-delete-response-id-${id}.json`),
+      JSON.stringify(envelope, null, 2),
+      { mode: 0o600 },
+    );
+  } catch {
+    // 快照失败不影响主流程
+  }
+  return envelope.data as BizData;
+}
+
+// ---------- 删除项目（deleteProjectInfoByIds，2026-08-28 生产抓包确认） ----------
+
+/**
+ * 删除项目（高危不可逆）。契约：POST /investManage/project/deleteProjectInfoByIds，
+ * 普通 JSON，body `{projectNos:[...], operatorId, token}`——projectNos 为数组，支持批量。
+ * 调用方必须：删除前 project list 确认编号存在、用户明确确认；
+ * 删除后复读列表确认该编号消失（项目无现金流/估值等残留时列表即恢复）。
+ */
+export async function deleteProjectInfoByIds(config: InvestConfig, projectNos: string[], options?: PostJsonOptions): Promise<BizData> {
+  if (projectNos.length === 0) {
+    throw new Error("projectNos 不能为空，拒绝调用删除接口");
+  }
+  const envelope = await postJson<BizData>(config, "/investManage/project/deleteProjectInfoByIds", {
+    projectNos,
+    operatorId: config.operatorId,
+    token: config.token,
+  }, options);
+  assertBizSuccess(envelope.data, [config.token, config.jsessionId]);
+  // 保存写响应快照（已 gitignore），用于事后核对接口真实返回。
+  try {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const snapshotDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "snapshots");
+    mkdirSync(snapshotDir, { recursive: true });
+    writeFileSync(
+      join(snapshotDir, `project-delete-response-${projectNos.join("_")}.json`),
+      JSON.stringify(envelope, null, 2),
+      { mode: 0o600 },
+    );
+  } catch {
+    // 快照失败不影响主流程
+  }
+  return envelope.data as BizData;
+}
+
+// ---------- 新增直投项目（model/create，2026-08-28 生产抓包确认） ----------
+
+export interface DirectProjectCreateQuery {
+  flowType: string;
+  projectNo: string;
+  formJson: FormJsonData;
+  originFormJson: FormJsonData;
+}
+
+/**
+ * 新增直投项目储备（flowType=2）。契约：POST /online/form/workflow/model/create，
+ * body {stepFlag:"", flowType:"2", projectNo:"", formJson, originFormJson}。
+ * formJson 为绑定键值对（项目简称两键同值），originFormJson 为原始 vModel 值（服务端审计）。
+ * 高危：真实新增项目并启动流程；调用方必须 dry-run 预览 + 用户确认 + 写后 project list 复读。
+ */
+export async function createDirectProject(config: InvestConfig, query: DirectProjectCreateQuery, options?: PostJsonOptions): Promise<BizData> {
+  const envelope = await postJson<BizData>(config, "/investManage/online/form/workflow/model/create", {
+    stepFlag: "",
+    flowType: query.flowType,
+    projectNo: query.projectNo,
+    formJson: query.formJson,
+    originFormJson: query.originFormJson,
+    operatorId: config.operatorId,
+    token: config.token,
+  }, options);
+  assertBizSuccess(envelope.data, [config.token, config.jsessionId]);
+  // 保存写响应快照（已 gitignore），用于事后核对新项目编号。
+  try {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const snapshotDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "snapshots");
+    mkdirSync(snapshotDir, { recursive: true });
+    writeFileSync(
+      join(snapshotDir, "model-create-response.json"),
       JSON.stringify(envelope, null, 2),
       { mode: 0o600 },
     );
