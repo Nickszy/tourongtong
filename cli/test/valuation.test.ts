@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildValuationSaveBody,
+  createValuationAddPlan,
   createValuationUpdatePlan,
   findValuationByDate,
   formatValuationMethod,
@@ -23,7 +24,7 @@ function makeRecord(overrides: Partial<ValuationRecord> = {}): ValuationRecord {
     liquidityDiscount: 0,
     isLeadInstructor: 0,
     remark: "",
-    projectNo: "<PROJECT_NO>",
+    projectNo: "TEST-PROJECT-001",
     ...overrides,
   };
 }
@@ -109,7 +110,7 @@ describe("buildValuationSaveBody", () => {
     const body = buildValuationSaveBody(makeRecord(), "26000.00");
     expect(body.companyValuation).toBe("26000.00");
     expect(body.valuedDate).toBe("2025-06-01");
-    expect(body.projectNo).toBe("<PROJECT_NO>");
+    expect(body.projectNo).toBe("TEST-PROJECT-001");
     expect(body.valuationMethod).toBe("3");
     expect(() => buildValuationSaveBody(makeRecord({ valuedDate: null }), "26000")).toThrow(/缺少/);
     expect(() => buildValuationSaveBody(makeRecord({ projectNo: null }), "26000")).toThrow(/缺少/);
@@ -125,8 +126,42 @@ describe("extractLoginToken", () => {
     expect(extractLoginToken({ sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT } }).token).toBe(JWT);
   });
 
+  it("operNo 从 bodyBusi 提取（生产登录响应契约）", () => {
+    const result = extractLoginToken({
+      sysRspHead: { code: "00000000000" },
+      bodyBusi: { token: JWT, operNo: "zhuanban6", alias: "专班", userRole: "1", opInfoKey: "MCMC_LOGINzhuanban6" },
+    });
+    expect(result.operNo).toBe("zhuanban6");
+    expect(result.alias).toBe("专班");
+    expect(result.opInfoKey).toBe("MCMC_LOGINzhuanban6");
+  });
+
   it("非 JWT 或缺失 token 拒绝", () => {
     expect(() => extractLoginToken({ token: "not-a-jwt" })).toThrow(/未找到 token/);
     expect(() => extractLoginToken({})).toThrow(/未找到 token/);
+  });
+});
+
+describe("createValuationAddPlan", () => {
+  it("日期可用时构造 dry-run/apply 计划并归一化金额", () => {
+    const dry = createValuationAddPlan([makeRecord()], "P1", "2026-03-01", "5", "12345.00", false);
+    expect(dry).toMatchObject({ mode: "dry-run", valuedDate: "2026-03-01", valuationMethod: "5", companyValuation: "12345" });
+    const apply = createValuationAddPlan([], "P1", "2026-03-01", "1", "12,345", true);
+    expect(apply.mode).toBe("apply");
+    expect(apply.companyValuation).toBe("12345");
+  });
+
+  it("同日期已有记录拒绝新增", () => {
+    expect(() => createValuationAddPlan([makeRecord()], "P1", "2025-06-01", "5", "100", false)).toThrow(/不能新增/);
+  });
+
+  it("非法日期或估值方法编码拒绝", () => {
+    expect(() => createValuationAddPlan([], "P1", "20260301", "5", "100", false)).toThrow(/yyyy-MM-dd/);
+    expect(() => createValuationAddPlan([], "P1", "2026-03-01", "9", "100", false)).toThrow(/估值方法编码非法/);
+    expect(() => createValuationAddPlan([], "P1", "2026-03-01", "abc", "100", false)).toThrow(/估值方法编码非法/);
+  });
+
+  it("非法金额拒绝", () => {
+    expect(() => createValuationAddPlan([], "P1", "2026-03-01", "5", "abc", false)).toThrow(/不是有效金额/);
   });
 });

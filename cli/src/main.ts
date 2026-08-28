@@ -5,7 +5,7 @@ import { parseOutputFormat } from "./output.js";
 import { runProjectList, runProjectRename } from "./commands/project.js";
 import { runFormFields, runFormSchema } from "./commands/form.js";
 import { runCashFlowList } from "./commands/cashflow.js";
-import { runValuationList, runValuationUpdate } from "./commands/valuation.js";
+import { runValuationAdd, runValuationDelete, runValuationDetail, runValuationList, runValuationUpdate } from "./commands/valuation.js";
 import { runLoginSend, runLoginVerify, runLoginStatus, runLoginClear } from "./commands/login.js";
 
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
@@ -60,7 +60,6 @@ export function buildProgram(): Command {
       const config = loadConfig();
       await runProjectRename(config, options);
     });
-
   const form = program.command("form").description("工作流表单模型");
   form
     .command("schema")
@@ -137,32 +136,64 @@ export function buildProgram(): Command {
         valuedDate: parseDate(options.valuedDate, "--valued-date"),
       });
     });
+  valuation
+    .command("add")
+    .description("新增估值记录（IMPV0002 无 id=新增；默认 dry-run）")
+    .requiredOption("--project-no <no>", "项目编号")
+    .requiredOption("--valued-date <date>", "估值日期 yyyy-MM-dd（该日期下不能已有记录）")
+    .requiredOption("--valuation-method <code>", "估值方法编码：1=可比公司法 2=上市公司 3=新一轮融资 4=自定义估值 5=现金流折现")
+    .requiredOption("--company-valuation <amount>", "公司估值(万)")
+    .option("--apply", "显式授权写入", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runValuationAdd(config, {
+        ...options,
+        valuedDate: parseDate(options.valuedDate, "--valued-date"),
+      });
+    });
+  valuation
+    .command("detail")
+    .description("按 id 查看单条估值详情（IMPV0003 实测为只读详情接口，并非删除）")
+    .requiredOption("--project-no <no>", "项目编号")
+    .requiredOption("--valuation-id <id>", "估值记录 id（由 valuation list 查得）", (value) => parsePositiveInt(value, "--valuation-id", 1))
+    .action(async (options) => {
+      const config = loadConfig();
+      await runValuationDetail(config, options);
+    });
+  valuation
+    .command("delete")
+    .description("按 id 删除估值记录（IMPV0004，不可逆；默认 dry-run）")
+    .requiredOption("--project-no <no>", "项目编号")
+    .requiredOption("--valuation-id <id>", "估值记录 id（由 valuation list 查得）", (value) => parsePositiveInt(value, "--valuation-id", 1))
+    .option("--expect-date <date>", "并发保护：预期该记录的估值日期 yyyy-MM-dd")
+    .option("--apply", "显式授权删除", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runValuationDelete(config, {
+        ...options,
+        expectDate: options.expectDate ? parseDate(options.expectDate, "--expect-date") : undefined,
+      });
+    });
 
-  const login = program.command("login").description("短信验证码登录（凭据自动保存 cli/.env.local，已 gitignore）");
+  const login = program.command("login").description("手机号验证码登录（operNo/token 登录后自动保存 cli/.env.local，已 gitignore）");
   login
     .command("send")
     .description("发送短信验证码")
     .requiredOption("--phone <number>", "11 位手机号")
-    .option("--operator-id <id>", "操作员 ID（缺省读 INVEST_OPERATOR_ID/.env.local）")
-    .option("--corp-id <id>", "机构编号（缺省读 INVEST_CORP_ID/.env.local）")
     .action(async (options) => {
       const config = peekConfig();
-      await runLoginSend(config, { phone: options.phone, operatorId: options.operatorId, corpId: options.corpId });
+      await runLoginSend(config, { phone: options.phone });
     });
   login
     .command("verify")
-    .description("验证码登录，成功后 token 自动保存到 cli/.env.local")
+    .description("验证码登录，成功后 operNo 与 token 自动保存到 cli/.env.local")
     .requiredOption("--phone <number>", "11 位手机号")
     .requiredOption("--msg-code <code>", "短信验证码")
-    .option("--operator-id <id>", "操作员 ID（缺省读 INVEST_OPERATOR_ID/.env.local）")
-    .option("--corp-id <id>", "机构编号（缺省读 INVEST_CORP_ID/.env.local，登录成功后一并保存）")
     .action(async (options) => {
       const config = peekConfig();
       await runLoginVerify(config, {
         phone: options.phone,
         msgCode: options.msgCode,
-        operatorId: options.operatorId,
-        corpId: options.corpId,
       });
     });
   login

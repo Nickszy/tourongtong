@@ -6,34 +6,23 @@ import { envLocalPath, peekConfig } from "../config.js";
 
 /** CLI 顶层 code !== 200 视为失败（网关响应无业务 success 字段时兜底）。 */
 
-export async function runLoginSend(config: InvestConfig, options: { phone: string; operatorId?: string; corpId?: string }): Promise<void> {
+export async function runLoginSend(config: InvestConfig, options: { phone: string }): Promise<void> {
   const phone = options.phone.trim();
   if (!/^1\d{10}$/.test(phone)) {
     throw new Error(`--phone 应为 11 位手机号，收到：${phone}`);
   }
-  const operatorId = (options.operatorId ?? config.operatorId ?? "").trim();
-  if (!operatorId) {
-    throw new Error("缺少操作员 ID：请加 --operator-id <操作员ID> 或先设置 INVEST_OPERATOR_ID");
-  }
-  const gateConfig: InvestConfig = {
-    ...config,
-    operatorId,
-    operNo: operatorId,
-    corpId: options.corpId ?? config.corpId,
-  };
-  await sendLoginMsgCode(gateConfig, phone);
+  await sendLoginMsgCode(config, phone);
   process.stdout.write(`验证码已发送至 ${phone.slice(0, 3)}****${phone.slice(7)}，请查收短信。\n`);
-  process.stdout.write(`收到后执行：npm run cli -- login verify --phone ${phone} --msg-code <验证码>${operatorId ? ` --operator-id ${operatorId}` : ""}\n`);
+  process.stdout.write(`收到后执行：npm run cli -- login verify --phone ${phone} --msg-code <验证码>\n`);
 }
 
 /** 把凭据写入 cli/.env.local（已 gitignore）。重复字段整行替换，未知行保留。 */
-export function saveCredentialsToEnvLocal(result: LoginResult, corpId?: string): void {
+export function saveCredentialsToEnvLocal(result: LoginResult): void {
   const path = envLocalPath();
   const updates = new Map<string, string>([
     ["INVEST_OPERATOR_ID", result.operNo],
     ["INVEST_TOKEN", result.token],
   ]);
-  if (corpId) updates.set("INVEST_CORP_ID", corpId);
 
   let lines: string[] = [];
   if (existsSync(path)) {
@@ -54,7 +43,7 @@ export function saveCredentialsToEnvLocal(result: LoginResult, corpId?: string):
   writeFileSync(path, `${lines.join("\n")}\n`, { mode: 0o600 });
 }
 
-export async function runLoginVerify(config: InvestConfig, options: { phone: string; msgCode: string; corpId?: string; operatorId?: string }): Promise<void> {
+export async function runLoginVerify(config: InvestConfig, options: { phone: string; msgCode: string }): Promise<void> {
   const phone = options.phone.trim();
   const msgCode = options.msgCode.trim();
   if (!/^1\d{10}$/.test(phone)) {
@@ -63,24 +52,17 @@ export async function runLoginVerify(config: InvestConfig, options: { phone: str
   if (!/^\d{4,8}$/.test(msgCode)) {
     throw new Error(`--msg-code 应为 4-8 位数字验证码`);
   }
-  const operatorId = (options.operatorId ?? config.operatorId ?? "").trim();
-  if (!operatorId) {
-    throw new Error("缺少操作员 ID：请加 --operator-id <操作员ID> 或先设置 INVEST_OPERATOR_ID");
+  const result = await loginWithMsgCode(config, phone, msgCode);
+  // operNo 是登录结果（响应 bodyBusi 返回），不是登录输入；缺失说明响应结构异常，拒绝保存。
+  if (!result.operNo) {
+    throw new Error("登录成功但响应缺少 operNo（操作员 ID），已拒绝保存凭据");
   }
-  const gateConfig: InvestConfig = {
-    ...config,
-    operatorId,
-    operNo: operatorId,
-    corpId: options.corpId ?? config.corpId,
-  };
-  const result = await loginWithMsgCode(gateConfig, phone, msgCode);
-  const finalOperNo = result.operNo || operatorId;
-  saveCredentialsToEnvLocal({ ...result, operNo: finalOperNo }, options.corpId ?? config.corpId);
+  saveCredentialsToEnvLocal(result);
   const masked = `${result.token.slice(0, 12)}...${result.token.slice(-6)}`;
-  process.stdout.write(`登录成功，新 token 已保存到 ${envLocalPath()}（已 gitignore）：\n`);
-  process.stdout.write(`  operNo: ${finalOperNo}\n`);
+  process.stdout.write(`登录成功，凭据已保存到 ${envLocalPath()}（已 gitignore）：\n`);
+  process.stdout.write(`  operNo: ${result.operNo}\n`);
   process.stdout.write(`  token:  ${masked}\n`);
-  process.stdout.write(`后续命令无需再传 INVEST_TOKEN 环境变量；token 过期后请重新 login send → verify。\n`);
+  process.stdout.write(`后续命令无需再传 INVEST_TOKEN/INVEST_OPERATOR_ID 环境变量；token 过期后请重新 login send → verify。\n`);
 }
 
 export function runLoginStatus(): void {
@@ -114,5 +96,4 @@ export function runLoginClear(): void {
   } else {
     writeFileSync(path, `${lines.join("\n")}\n`, { mode: 0o600 });
   }
-  process.stdout.write(`已从 ${path} 移除 token。重新登录：npm run cli -- login send --phone <手机号>\n`);
-}
+  process.stdout.write(`已从 ${path} 移除 token。重新登录：npm run cli -- login send --phone <手机号>\n`);}

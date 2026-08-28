@@ -174,8 +174,24 @@ describe("CLI 合约", () => {
     const partyOpt = listCmd?.options.find((option) => option.flags.includes("--counter-party-id"));
     expect(partyOpt?.mandatory).toBe(true);
   });
-});
 
-afterEach(() => {
-  restoreEnv();
+  it("login send 只要求手机号（operNo 是登录结果，不是输入）", () => {
+    const program = buildProgram();
+    const loginCmd = program.commands.find((command) => command.name() === "login");
+    const sendCmd = loginCmd?.commands.find((command) => command.name() === "send");
+    expect(sendCmd).toBeDefined();
+    const flagNames = sendCmd?.options.map((option) => option.long);
+    expect(flagNames).toEqual(["--phone"]);
+    expect(sendCmd?.options[0]?.mandatory).toBe(true);
+  });
+
+  it("login verify 只要求手机号 + 验证码", () => {
+    const program = buildProgram();
+    const loginCmd = program.commands.find((command) => command.name() === "login");
+    const verifyCmd = loginCmd?.commands.find((command) => command.name() === "verify");
+    expect(verifyCmd).toBeDefined();
+    const flagNames = verifyCmd?.options.map((option) => option.long);
+    expect(flagNames).toEqual(["--phone", "--msg-code"]);
+    expect(verifyCmd?.options.every((option) => option.mandatory)).toBe(true);
+  });
 });

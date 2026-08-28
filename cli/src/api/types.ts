@@ -65,6 +65,25 @@ export const PROJECT_NAME_KEYS = [
   "investmanage_common.im_sub_project_info_a1.sub_project_name",
 ] as const;
 
+/** 概况字段变更（一个业务字段可绑定多个库表键，写入时同值）。 */
+export interface ProfileFieldChange {
+  /** 字段中文名（成立时间/注册资本/注册地/所属行业/主营业务/项目简介/项目所在地）。 */
+  field: string;
+  /** 该字段绑定的全部库表键（origin.table.field）。 */
+  keys: string[];
+  /** 各绑定键写入前的当前值（顺序与 keys 一致，用于预览与审计）。 */
+  from: unknown[];
+  /** 目标写入值（字符串或编码数组）。 */
+  to: string | string[];
+}
+
+/** 概况字段更新计划（默认 dry-run，--apply 才写入）。 */
+export interface ProfileUpdatePlan {
+  mode: "dry-run" | "apply";
+  projectNo: string;
+  changes: ProfileFieldChange[];
+}
+
 export interface DirectProjectFormModelQuery {
   projectNo: string;
 }
@@ -130,6 +149,24 @@ export interface ValuationUpdatePlan {
   /** 服务器当前公司估值（校验基准）。 */
   from: string;
   to: string;
+}
+
+/** 估值新增计划（IMPV0002 无 id = 新增；默认 dry-run，--apply 才写入）。 */
+export interface ValuationAddPlan {
+  mode: "dry-run" | "apply";
+  projectNo: string;
+  valuedDate: string;
+  valuationMethod: string;
+  companyValuation: string;
+}
+
+/** 估值删除计划（IMPV0004 按 id 删除；默认 dry-run，--apply 才写入）。 */
+export interface ValuationDeletePlan {
+  mode: "dry-run" | "apply";
+  projectNo: string;
+  valuationId: number;
+  valuedDate: string;
+  companyValuation: string;
 }
 
 export interface CashFlowDetail {

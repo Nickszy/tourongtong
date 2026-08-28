@@ -14,51 +14,41 @@
 npm --prefix cli install
 ```
 
-## 登录（推荐：手机号验证码）
+## 登录（手机号验证码）
 
-CLI 默认连接 `https://ims.hzbank.com.cn:9110`。首次使用先通过手机号获取短信验证码：
+登录只需要手机号——operNo/token 是登录结果，不是登录输入：
 
 ```bash
 # 1. 发送短信验证码
-npm --prefix cli run cli -- login send \
-  --phone <11位手机号> \
-  --operator-id <操作员ID>
+npm --prefix cli run cli -- login send --phone <11位手机号>
 
-# 2. 收到短信后完成登录
-npm --prefix cli run cli -- login verify \
-  --phone <11位手机号> \
-  --msg-code <短信验证码> \
-  --operator-id <操作员ID>
+# 2. 输入收到的验证码完成登录
+npm --prefix cli run cli -- login verify --phone <11位手机号> --msg-code <验证码>
 ```
 
-`verify` 成功后会把操作员 ID 和新 token 自动保存到 `cli/.env.local`（文件权限 600，已 gitignore）。后续命令自动加载凭据，不需要手工复制或 export token。
-
-如果 `INVEST_OPERATOR_ID` 已写入 `.env.local` 或环境变量，上述两条命令可省略 `--operator-id`。如机构要求 `corpId`，加 `--corp-id <机构编号>`。
+`verify` 成功后，响应 `bodyBusi` 中的 `operNo` 与 `token` 自动写入 `cli/.env.local`（权限 600，已 gitignore）。后续命令自动加载凭据，无需手工 export。
 
 ```bash
-# 查看当前登录状态（token 仅显示是否设置，不显示原文）
-npm --prefix cli run cli -- login status
-
-# 清除本地 token
-npm --prefix cli run cli -- login clear
+npm --prefix cli run cli -- login status   # 查看凭据来源（token 打码）
+npm --prefix cli run cli -- login clear    # 清除本地 token
 ```
 
-出现 401、`token解析失败` 或 `用户信息失效` 时，不要反复重试旧 token，重新执行 `login send` → `login verify`。
+出现 401 / `token解析失败` / `用户信息失效` 时不要重试旧 token，重新 `login send → verify`。
 
-## 备选配置（环境变量）
+## 备选配置（环境变量，仅手工调试用）
 
-也可以自行提供认证信息；环境变量优先于 `cli/.env.local`：
+验证码登录后通常不需要手工配置；环境变量优先于 `cli/.env.local`：
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `INVEST_BASE_URL` | 否 | 默认 `https://ims.hzbank.com.cn:9110` |
-| `INVEST_OPERATOR_ID` | 是 | 操作员 ID |
-| `INVEST_TOKEN` | 是 | 认证 token（验证码登录后会自动保存，无需手填） |
+| `INVEST_OPERATOR_ID` | 否 | 操作员 ID（登录后自动保存，手工调试时才需 export） |
+| `INVEST_TOKEN` | 否 | 认证 token（登录后自动保存，手工调试时才需 export） |
 | `INVEST_CORP_ID` | 否 | Cookie corpId |
-| `INVEST_OPER_NO` | 否 | Cookie operNo，缺省使用 operatorId |
+| `INVEST_OPER_NO` | 否 | Cookie operNo，缺省用 operatorId |
 | `INVEST_JSESSIONID` | 否 | Cookie JSESSIONID |
 
-不要把真实 token 写入仓库。查看配置状态（token 打码）：
+不要把真实 token 写进仓库。查看配置状态（token 打码）：
 
 ```bash
 npm --prefix cli run cli -- config

@@ -1,5 +1,5 @@
-import { extractValuationList, listValuations, saveValuation } from "../api/endpoints.js";
-import type { ValuationRecord, ValuationUpdatePlan } from "../api/types.js";
+import { deleteValuationById, extractValuationList, fetchValuationDetail, listValuations, saveValuation } from "../api/endpoints.js";
+import type { ValuationAddPlan, ValuationDeletePlan, ValuationRecord, ValuationUpdatePlan } from "../api/types.js";
 import type { Column, OutputFormat } from "../output.js";
 import { printResult } from "../output.js";
 import type { InvestConfig } from "../config.js";
@@ -226,4 +226,204 @@ export async function runValuationUpdate(config: InvestConfig, options: {
   // 4) 写后复读：字段已更新 + 无同日期重复。
   await verifyValuationUpdate(config, projectNo, plan.valuedDate, plan.to);
   process.stdout.write(`结果：估值修改成功，已复读确认估值日期 ${plan.valuedDate} 唯一且公司估值为“${plan.to}”。\n`);
+}
+
+// ---------- 估值新增（IMPV0002 无 id = 新增，安全写操作） ----------
+
+/** 新增前定位检查：同日期不允许已有任何记录（服务端同日期同方法会拒绝，提前 fail-fast 并提示复用 update）。 */
+function assertDateAvailable(records: ValuationRecord[], projectNo: string, valuedDate: string): void {
+  const sameDate = records.filter((record) => record.valuedDate === valuedDate);
+  if (sameDate.length > 0) {
+    const ids = sameDate.map((record) => record.id).join("、");
+    throw new Error(`项目 ${projectNo} 已存在估值日期 ${valuedDate} 的记录（id：${ids}），不能新增；如需修改请用 valuation update`);
+  }
+}
+
+export function createValuationAddPlan(
+  records: ValuationRecord[],
+  projectNo: string,
+  valuedDate: string,
+  valuationMethod: string,
+  companyValuation: string,
+  apply: boolean,
+): ValuationAddPlan {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(valuedDate)) {
+    throw new Error(`估值日期格式应为 yyyy-MM-dd，收到：${valuedDate}`);
+  }
+  const methodCode = String(valuationMethod).trim();
+  if (!(methodCode in VALUATION_METHODS)) {
+    throw new Error(`估值方法编码非法：${valuationMethod}（可选：${Object.entries(VALUATION_METHODS).map(([code, name]) => `${code}=${name}`).join("，")}）`);
+  }
+  const amountRaw = String(companyValuation).trim().replace(/,/g, "");
+  if (!amountRaw || !Number.isFinite(Number(amountRaw))) {
+    throw new Error(`--company-valuation 不是有效金额：${companyValuation}`);
+  }
+  const amount = normalizeAmount(amountRaw);
+  assertDateAvailable(records, projectNo, valuedDate);
+  return { mode: apply ? "apply" : "dry-run", projectNo, valuedDate, valuationMethod: methodCode, companyValuation: amount };
+}
+
+function printValuationAddPlan(plan: ValuationAddPlan): void {
+  const lines = [
+    `模式：${plan.mode}`,
+    `项目编号：${plan.projectNo}`,
+    `新增估值：日期=${plan.valuedDate}，方法=${plan.valuationMethod}（${VALUATION_METHODS[Number(plan.valuationMethod)] ?? plan.valuationMethod}），公司估值(万)=${plan.companyValuation}`,
+    "其余字段：接口必填字段按默认值提交（币种=1，其余为空/0），写入后可用 valuation update 修改。",
+  ];
+  if (plan.mode === "dry-run") {
+    lines.push("结果：仅预览，未发送写请求。确认无误后加 --apply 执行写入。");
+  }
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+async function verifyValuationAdd(config: InvestConfig, projectNo: string, valuedDate: string, expected: string): Promise<number> {
+  const data = await listValuations(config, { projectNo, pageNo: 1, pageSize: 100 });
+  const matches = extractValuationList(data).filter((record) => record.valuedDate === valuedDate);
+  if (matches.length !== 1) {
+    throw new Error(`复读校验失败：估值日期 ${valuedDate} 现有 ${matches.length} 条记录（预期 1 条），请人工检查`);
+  }
+  const record = matches[0];
+  if (!record?.id) throw new Error("复读校验失败：新增记录缺少 id");
+  if (normalizeAmount(record.companyValuation) !== normalizeAmount(expected)) {
+    throw new Error(`写入响应成功但复读校验失败：公司估值仍为“${record.companyValuation ?? "（空）"}”`);
+  }
+  return record.id;
+}
+
+/** 新增估值记录（IMPV0002 无 id = 新增）；默认 dry-run，--apply 才写入。 */
+export async function runValuationAdd(config: InvestConfig, options: {
+  projectNo: string;
+  valuedDate: string;
+  valuationMethod: string;
+  companyValuation: string;
+  apply?: boolean;
+}): Promise<void> {
+  const projectNo = options.projectNo.trim();
+  if (!projectNo) throw new Error("--project-no 不能为空");
+  const valuedDate = options.valuedDate.trim();
+
+  // 1) 读取现有估值，确认目标日期可用（避免撞已有记录）。
+  const data = await listValuations(config, { projectNo, pageNo: 1, pageSize: 100 });
+  const plan = createValuationAddPlan(extractValuationList(data), projectNo, valuedDate, options.valuationMethod, options.companyValuation, options.apply === true);
+  printValuationAddPlan(plan);
+  if (!options.apply) return;
+
+  // 2) 新增（无 id）。
+  await saveValuation(config, {
+    id: null,
+    valuedDate: plan.valuedDate,
+    projectNo,
+    valuationMethod: plan.valuationMethod,
+    currency: "1",
+    fundingRound: "",
+    companyValuation: plan.companyValuation,
+    shareHoldingRatio: "",
+    projectValuation: "",
+    liquidityDiscount: 0,
+    isLeadInstructor: 0,
+    isValuationAdjustmentTriggered: null,
+    preValuation: "",
+    remark: "",
+  });
+
+  // 3) 写后复读：日期唯一 + 金额一致，返回新 id。
+  const newId = await verifyValuationAdd(config, projectNo, plan.valuedDate, plan.companyValuation);
+  process.stdout.write(`结果：估值新增成功，已复读确认（新记录 id=${newId}）。\n`);
+}
+
+// ---------- 估值详情（IMPV0003 按 id 查详情，只读） ----------
+
+/** 按 id 读取单条估值详情（IMPV0003 实测为只读详情接口，不是删除）。 */
+export async function runValuationDetail(config: InvestConfig, options: {
+  projectNo: string;
+  valuationId: number;
+  output?: "table" | "json" | "csv";
+}): Promise<void> {
+  const projectNo = options.projectNo.trim();
+  if (!projectNo) throw new Error("--project-no 不能为空");
+  if (!Number.isInteger(options.valuationId) || options.valuationId <= 0) {
+    throw new Error(`--valuation-id 应为正整数，收到：${options.valuationId}`);
+  }
+  // 先确认该 id 属于该项目，避免跨项目误读。
+  const data = await listValuations(config, { projectNo, pageNo: 1, pageSize: 100 });
+  if (!extractValuationList(data).some((record) => record.id === options.valuationId)) {
+    throw new Error(`项目 ${projectNo} 下没有 id=${options.valuationId} 的估值记录，拒绝读取`);
+  }
+  const detail = await fetchValuationDetail(config, options.valuationId);
+  const record = (detail.data ?? detail) as ValuationRecord;
+  process.stdout.write(`${JSON.stringify(record, null, 2)}\n`);
+}
+
+// ---------- 估值删除（IMPV0004 按 id 删除，高危不可逆） ----------
+
+export function createValuationDeletePlan(
+  record: ValuationRecord,
+  projectNo: string,
+  apply: boolean,
+): ValuationDeletePlan {
+  if (!record.id) throw new Error("目标估值记录缺少 id，拒绝删除");
+  return {
+    mode: apply ? "apply" : "dry-run",
+    projectNo,
+    valuationId: record.id,
+    valuedDate: record.valuedDate ?? "",
+    companyValuation: record.companyValuation ?? "",
+  };
+}
+
+function printValuationDeletePlan(plan: ValuationDeletePlan): void {
+  const lines = [
+    `模式：${plan.mode}`,
+    `项目编号：${plan.projectNo}`,
+    `删除估值：id=${plan.valuationId}，日期=${plan.valuedDate}，公司估值(万)=${plan.companyValuation}`,
+    "警告：IMPV0004 删除不可逆；删除后复读确认该 id 消失且其余记录数量不变。",
+  ];
+  if (plan.mode === "dry-run") {
+    lines.push("结果：仅预览，未发送写请求。确认无误后加 --apply 执行删除。");
+  }
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+async function verifyValuationDelete(config: InvestConfig, projectNo: string, deletedId: number, previousCount: number): Promise<void> {
+  const data = await listValuations(config, { projectNo, pageNo: 1, pageSize: 100 });
+  const records = extractValuationList(data);
+  if (records.some((record) => record.id === deletedId)) {
+    throw new Error(`写入响应成功但复读校验失败：id=${deletedId} 仍存在，请人工检查`);
+  }
+  if (records.length !== previousCount - 1) {
+    throw new Error(`复读校验失败：项目 ${projectNo} 记录数 ${previousCount} → ${records.length}（预期减 1），可能误删其他记录，请人工检查`);
+  }
+}
+
+/** 按 id 删除估值记录（IMPV0004）；默认 dry-run，--apply 才执行。--expect-date 与该记录估值日期不一致时拒绝（并发保护）。 */
+export async function runValuationDelete(config: InvestConfig, options: {
+  projectNo: string;
+  valuationId: number;
+  expectDate?: string;
+  apply?: boolean;
+}): Promise<void> {
+  const projectNo = options.projectNo.trim();
+  if (!projectNo) throw new Error("--project-no 不能为空");
+  if (!Number.isInteger(options.valuationId) || options.valuationId <= 0) {
+    throw new Error(`--valuation-id 应为正整数，收到：${options.valuationId}`);
+  }
+
+  // 1) 删除前读取当前列表，确认 id 存在且归属该项目，--expect-date 一致才继续。
+  const data = await listValuations(config, { projectNo, pageNo: 1, pageSize: 100 });
+  const records = extractValuationList(data);
+  const target = records.find((record) => record.id === options.valuationId);
+  if (!target) {
+    throw new Error(`项目 ${projectNo} 下没有 id=${options.valuationId} 的估值记录，拒绝删除（请先用 valuation list 核对）`);
+  }
+  if (options.expectDate && target.valuedDate !== options.expectDate) {
+    throw new Error(`并发校验失败：id=${options.valuationId} 当前估值日期为“${target.valuedDate ?? "（空）"}”，不是“${options.expectDate}”`);
+  }
+  const plan = createValuationDeletePlan(target, projectNo, options.apply === true);
+  printValuationDeletePlan(plan);
+  if (!options.apply) return;
+
+  // 2) 按 id 删除（IMPV0004），3) 复读确认消失且总数恰好减一。
+  await deleteValuationById(config, plan.valuationId);
+  await verifyValuationDelete(config, projectNo, plan.valuationId, records.length);
+  process.stdout.write(`结果：估值删除成功，已复读确认 id=${plan.valuationId} 已移除且其余记录未受影响。\n`);
 }

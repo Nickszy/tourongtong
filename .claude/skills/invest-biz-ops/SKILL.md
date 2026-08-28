@@ -15,23 +15,25 @@ metadata:
 
 ## 认证（每次操作前必做）
 
-**推荐：短信验证码登录（token 自动保存，后续命令免带环境变量）**
+**推荐：手机号验证码登录（只需手机号；operNo/token 是登录结果，自动保存）**
 
 ```bash
 cd tourongtong/cli \
-  && npm run cli -- login send --phone <11位手机号> \
-  && npm run cli -- login verify --phone <手机号> --msg-code <短信验证码> [--corp-id 10036]
+  && npm run cli -- login send --phone <11位手机号>
+# 用户收到短信后：
+npm run cli -- login verify --phone <手机号> --msg-code <短信验证码>
 ```
 
-- `verify` 成功后 token 与 operNo 自动写入 `cli/.env.local`（已 gitignore，权限 600）；之后所有命令自动加载，无需再 export。
+- `verify` 成功后响应 `bodyBusi` 里的 `operNo` 与 `token` 自动写入 `cli/.env.local`（已 gitignore，权限 600）；之后所有命令自动加载，无需再 export。
+- 登录不需要也不应该要求用户提供操作员 ID——那是登录响应返回的，不是登录前提。
 - 查看凭据状态：`npm run cli -- login status`；清除：`npm run cli -- login clear`。
 
-**备选：环境变量方式**
+**备选：环境变量方式（仅手工调试）**
 
 CLI 也通过环境变量读取认证（env 优先于 .env.local）：
 
-- `INVEST_OPERATOR_ID`：操作员 ID
-- `INVEST_TOKEN`：认证 token（用户粘贴的 JWT）
+- `INVEST_OPERATOR_ID`：操作员 ID（登录后自动保存）
+- `INVEST_TOKEN`：认证 token（登录后自动保存）
 
 可选：`INVEST_BASE_URL`（默认 `https://ims.hzbank.com.cn:9110`）、`INVEST_CORP_ID`、`INVEST_OPER_NO`、`INVEST_JSESSIONID`。
 
@@ -115,25 +117,29 @@ npm run cli -- cashflow list \
 - `--counter-cash-flow-type` **可选**：省略或传空串 `""` = 查询该对手方全量现金流（实测接口接受空串并返回全部类型），推荐默认不带，避免因类型编码对不上而漏查。
 - 现金流类型编码字典在生产库 `ims_cash_flow_relation`（字段 `counter_cash_flow_type_value` / `cash_flow_type_value`），仓库内无静态映射；实测直投项目常见编码如 `2`、`3-1`、`3-2`。带编码查询前如不确定取值，先不带编码拉全量核对。
 
-### 5. 查询估值
+### 5. 查询估值 / 估值详情
 
 ```bash
 npm run cli -- valuation list --project-no <项目编号>
+npm run cli -- valuation detail --project-no <项目编号> --valuation-id <id>
 ```
 
-### 6. 修改估值（安全写操作）
+### 7. 修改估值（安全写操作）
 
-**接口契约（2026-08-28 生产前端抓包确认）**：估值三个交易码的真实语义：
+**接口契约（2026-08-28 生产前端抓包 + 实机复核确认）**：估值四个交易码的真实语义：
 
 | 交易码 | 语义 | 关键参数 |
 |--------|------|---------|
 | `IMPV0001` | 查询估值列表 | `projectNo` + 分页 |
 | `IMPV0002` | **upsert**：**无 `id` = 新增**；**带 `id` = 按 id 更新** | 全字段回传 + `id` |
-| `IMPV0003` | **按 id 删除** | body 仅 `{transCode, id}` |
+| `IMPV0003` | **按 id 查详情（只读）** | body 仅 `{transCode, id}` |
+| `IMPV0004` | **按 id 删除（不可逆）** | body 仅 `{transCode, id}` |
+
+> ⚠️ 勘误：早期把 IMPV0003 误判为删除。实测（2026-08-28）IMPV0003 返回“成功”并回显完整记录但**不删除**（典型的伪成功）；生产前端「编辑」弹窗的序列是 IMPV0003 取详情 → IMPV0002 全字段保存。真正的删除是 IMPV0004，已实测验证（自建测试记录新增→修改→删除全链路，删除后列表恢复原样）。
 
 - 同日期同方法**新增**会被服务端拒绝（`respMsg: "该估值日期已存在该估值方法！"`，注意这是「伪成功」响应：`success:true` + `code:"000000"` 但 `respCode` 为交易码回显——CLI 的 `assertBizSuccess` 已识别并报错）。
 - 更新 body 必须带全字段：`valuedDate / remark / projectNo / valuationMethod / currency / fundingRound / companyValuation / shareHoldingRatio / projectValuation / liquidityDiscount / majorShareholder / isLeadInstructor / coInvestorName / isValuationAdjustmentTriggered / preValuation / realizedProfit / netBookValue / id`。缺 `id` 会变成新增。
-- **IMPV0003 删除接口刻意未封装**（高危不可逆），如需删除先走人工确认流程。
+- **IMPV0004 删除已封装为 `valuation delete`**（高危不可逆，dry-run + `--expect-date` 并发保护 + 删除后复读确认总数恰好减 1）；仅用于确认可删的记录，删除前先向用户二次确认。
 
 **命令内置三重保护：**
 
@@ -166,14 +172,46 @@ npm run cli -- valuation update \
 - 写响应快照存 `cli/snapshots/IMPV0002-response-<项目编号>.json`（已 gitignore）供事后核对。
 - apply 后若报「同日期记录数不为 1」，说明可能产生了重复数据，必须人工在系统页面核实处理，不要重复执行。
 
+### 8. 新增估值（安全写操作）
+
+```bash
+# dry-run 预览
+npm run cli -- valuation add \
+  --project-no <项目编号> \
+  --valued-date 2026-12-31 \
+  --valuation-method 4 \
+  --company-valuation 999
+# 确认后写入
+npm run cli -- valuation add ... --apply
+```
+
+- 估值方法编码：1=可比公司法 2=上市公司 3=新一轮融资 4=自定义估值 5=现金流折现。
+- 目标日期下已有任一记录时拒绝新增（提示改用 `valuation update`）。
+- 除日期/方法/金额外其余字段按默认值提交；写后复读确认日期唯一、金额一致，并返回新记录 id。
+
+### 9. 删除估值（高危，IMPV0004）
+
+```bash
+# dry-run 预览（--expect-date 为并发保护，与该记录估值日期不符时拒绝）
+npm run cli -- valuation delete \
+  --project-no <项目编号> \
+  --valuation-id <id> \
+  --expect-date <该记录估值日期>
+# 用户明确确认后执行
+npm run cli -- valuation delete ... --apply
+```
+
+- 删除不可逆；删除前必须向用户展示目标记录并获明确确认。
+- 删除后自动复读：确认该 id 消失且项目记录总数恰好减 1，否则报错提示人工检查。
+
 ## 已确认存在但尚未封装（不要直接调用）
 
 以下接口在生产前端已确认存在，但 CLI 尚未做成安全命令。**不要绕过 CLI 自行请求这些写接口**；如需使用，先在 `tourongtong/cli` 按“读取完整回显 → 只改目标字段 → 保存 → 复读校验”的模式实现并补测试：
 
 - **新增直投项目**：`/online/form/workflow/model/create`（`flowType=2`，直投项目储备表单）及新增草稿 `saveData`。新增与”保存草稿/提交审批”的业务差异、必填字段、返回项目编号位置待验证。
 - **修改项目其他字段**：复用 `saveData` 完整回传模式可扩展，但每个字段需先确认绑定键与取值口径。
-- **估值删除（IMPV0003）**：语义已确认（按 id 删除，body 仅 `{transCode, id}`），但属高危不可逆操作，**刻意不封装**；如需删除必须人工在系统页面操作或单独评审。
-- **估值新增（IMPV0002 无 id）**：接口已支持（saveValuation 传 `id: null/undefined` 即为新增），但 CLI 尚未开放独立命令——新增涉及业务口径（估值方法、轮次等），先人工确认再考虑封装。
+- **现金流的修改/删除**：写接口交易码与请求契约未抓包确认（现金流列表 `pageInvestorCashFlow` 返回的记录含 `id`，理论上可按 id 定位，但没有契约前不得猜测封装）。
+- **估值删除（IMPV0004）**：已封装为 `valuation delete`（见第 9 节），高危操作照常遵循 dry-run + 用户确认。
 - **现金流写入**、**子基金/投资主体**的对应操作。
 
 ## 常见错误

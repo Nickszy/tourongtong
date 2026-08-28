@@ -3,7 +3,6 @@ import { extractList } from "./client.js";
 import type { BpmFormData, BizData, CashFlowDetail, CashFlowQuery, DirectProjectFormModelData, DirectProjectFormModelQuery, Envelope, FormFieldConfig, FormJsonData, FormModelQuery, PageProjectQuery, ParsedFormModel, SaveDirectProjectFormQuery, SubProjectInfoData, SubProjectInfoQuery, ValuationQuery, ValuationRecord } from "./types.js";
 import type { InvestConfig } from "../config.js";
 import type { PostJsonOptions } from "./client.js";
-
 // ---------- 登录（网关 mcmc，匿名接口，无需 token） ----------
 
 /**
@@ -18,18 +17,13 @@ async function postGateRaw(config: InvestConfig, path: string, body: Record<stri
 }
 
 function buildGateHeaders(config: InvestConfig): Record<string, string> {
-  // 网关要求带会话 Cookie（corpId/operNo/opInfoKey）才会真正处理；
-  // 缺失时返回 sysRspHead 空成功结构，实际未执行任何操作。
-  const cookieParts: string[] = [];
-  if (config.corpId) cookieParts.push(`corpId=${config.corpId}`);
-  cookieParts.push(`operNo=${config.operNo ?? config.operatorId}`);
-  cookieParts.push(`opInfoKey=MCMC_LOGIN${config.operNo ?? config.operatorId}`);
+  // 生产登录页（/gate/web/）匿名请求只带 Origin/Referer，不带任何会话 Cookie；
+  // operNo/opInfoKey 是登录成功后由响应 bodyBusi 返回的，不是请求前提。
   return {
     "Accept": "application/json, text/plain, */*",
     "Content-Type": "application/json;charset=UTF-8",
     "Origin": config.baseUrl,
     "Referer": `${config.baseUrl}/gate/web/`,
-    "Cookie": cookieParts.join("; "),
   };
 }
 
@@ -96,13 +90,18 @@ export function extractLoginToken(data: BizData): LoginResult {
   if (!token) {
     throw new Error("登录响应中未找到 token（响应结构不符合预期），拒绝保存");
   }
-  const operNoRaw = data.operNo ?? (data.data as BizData | undefined)?.operNo ?? (data.userInfo as BizData | undefined)?.operNo;
+  // 生产响应 bodyBusi: { token, operNo, alias, userRole, opInfoKey }
+  const operNoRaw = data.operNo
+    ?? (data.bodyBusi as BizData | undefined)?.operNo
+    ?? (data.data as BizData | undefined)?.operNo
+    ?? (data.userInfo as BizData | undefined)?.operNo;
+  const bodyBusi = (data.bodyBusi ?? data) as BizData;
   return {
     token,
     operNo: typeof operNoRaw === "string" ? operNoRaw : "",
-    alias: typeof data.alias === "string" ? data.alias : undefined,
-    userRole: data.userRole === undefined ? undefined : String(data.userRole),
-    opInfoKey: typeof data.opInfoKey === "string" ? data.opInfoKey : undefined,
+    alias: typeof bodyBusi.alias === "string" ? bodyBusi.alias : undefined,
+    userRole: bodyBusi.userRole === undefined ? undefined : String(bodyBusi.userRole),
+    opInfoKey: typeof bodyBusi.opInfoKey === "string" ? bodyBusi.opInfoKey : undefined,
     raw: data,
   };
 }
@@ -367,6 +366,69 @@ export async function saveValuation(config: InvestConfig, body: {
     const stamp = body.projectNo;
     writeFileSync(
       join(snapshotDir, `IMPV0002-response-${stamp}.json`),
+      JSON.stringify(envelope, null, 2),
+      { mode: 0o600 },
+    );
+  } catch {
+    // 快照失败不影响主流程
+  }
+  return envelope.data as BizData;
+}
+
+/**
+ * 按 id 查询估值详情（IMPV0003，只读）。生产实测（2026-08-28）：
+ * 该接口**不是删除**——响应 success 且回显完整记录，记录仍存在；生产前端「编辑」弹窗
+ * 的调用序列为 IMPV0003(id 取详情) → IMPV0002(id 全字段保存)。估值删除的真实接口
+ * 疑似 IMPV0004，契约未抓包确认前不得猜测封装。
+ */
+export async function fetchValuationDetail(config: InvestConfig, id: number, options?: PostJsonOptions): Promise<BizData> {
+  const envelope = await postJson<BizData>(config, "/investManage/IMPV0003", {
+    transCode: "IMPV0003",
+    id,
+    operatorId: config.operatorId,
+    token: config.token,
+  }, options);
+  assertBizSuccess(envelope.data, [config.token, config.jsessionId]);
+  // 保存响应快照（已 gitignore），用于事后核对接口真实返回。
+  try {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const snapshotDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "snapshots");
+    mkdirSync(snapshotDir, { recursive: true });
+    writeFileSync(
+      join(snapshotDir, `IMPV0003-detail-id-${id}.json`),
+      JSON.stringify(envelope, null, 2),
+      { mode: 0o600 },
+    );
+  } catch {
+    // 快照失败不影响主流程
+  }
+  return envelope.data as BizData;
+}
+
+/**
+ * 按 id 删除估值记录（IMPV0004，高危不可逆，契约未经生产抓包确认）。
+ * 仅允许用于 CLI 自建的测试记录（调用方负责核对 id 归属与快照）；
+ * 删除后调用方必须复读列表确认：该 id 消失且其余记录数量不变。
+ */
+export async function deleteValuationById(config: InvestConfig, id: number, options?: PostJsonOptions): Promise<BizData> {
+  const envelope = await postJson<BizData>(config, "/investManage/IMPV0004", {
+    transCode: "IMPV0004",
+    id,
+    operatorId: config.operatorId,
+    token: config.token,
+  }, options);
+  assertBizSuccess(envelope.data, [config.token, config.jsessionId]);
+  // 保存写响应快照（已 gitignore），用于事后核对接口真实返回。
+  try {
+    const { writeFileSync, mkdirSync } = await import("node:fs");
+    const { join, dirname } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+    const snapshotDir = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "snapshots");
+    mkdirSync(snapshotDir, { recursive: true });
+    writeFileSync(
+      join(snapshotDir, `IMPV0004-response-id-${id}.json`),
       JSON.stringify(envelope, null, 2),
       { mode: 0o600 },
     );

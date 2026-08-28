@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { extractCashFlowList, extractProjectList, extractValuationList, parseFormModel } from "../src/api/endpoints.js";
+import { extractCashFlowList, extractProjectList, extractValuationList, loginWithMsgCode, parseFormModel, sendLoginMsgCode } from "../src/api/endpoints.js";
 import { createProjectRenamePlan, createProjectRenameSnapshot, createProjectRenameSnapshotFromDetail, runProjectRename } from "../src/commands/project.js";
 import type { InvestConfig } from "../src/config.js";
 
@@ -243,5 +243,55 @@ describe("extractCashFlowList / extractValuationList", () => {
   it("估值按 data 数组提取", () => {
     expect(extractValuationList({ data: [{ id: 370 }] })).toHaveLength(1);
     expect(extractValuationList({ data: null })).toEqual([]);
+  });
+});
+
+describe("匿名登录请求契约（生产登录页 /gate/web/）", () => {
+  const anonConfig: InvestConfig = {
+    baseUrl: "https://ims.example.com:9110",
+    operatorId: "",
+    token: "",
+  };
+  const JWT = `eyJ${"h".repeat(12)}.${"p".repeat(12)}.${"s".repeat(12)}`;
+
+  function gateCapture(status: { body: unknown; status?: number }) {
+    let capturedInit: RequestInit | undefined;
+    const fetchImpl = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedInit = init;
+      return new Response(JSON.stringify(status.body), {
+        status: status.status ?? 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+    return { fetchImpl, getInit: () => capturedInit };
+  }
+
+  it("getMsgCode 只提交 phone，且不携带任何会话 Cookie", async () => {
+    const { fetchImpl, getInit } = gateCapture({ body: { sysRspHead: { code: "00000000000" } } });
+    await sendLoginMsgCode(anonConfig, "13800001111", { fetchImpl });
+    const headers = getInit()?.headers as Record<string, string>;
+    expect(headers["Cookie"]).toBeUndefined();
+    expect(headers["Referer"]).toContain("/gate/web/");
+    expect(JSON.parse(String(getInit()?.body))).toEqual({ phone: "13800001111" });
+  });
+
+  it("login 提交 phone+msgCode+loginType=01，operNo/token 从 bodyBusi 提取", async () => {
+    const { fetchImpl, getInit } = gateCapture({
+      body: { sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT, operNo: "zhuanban6" } },
+    });
+    const result = await loginWithMsgCode(anonConfig, "13800001111", "123456", { fetchImpl });
+    const headers = getInit()?.headers as Record<string, string>;
+    expect(headers["Cookie"]).toBeUndefined();
+    expect(JSON.parse(String(getInit()?.body))).toEqual({ phone: "13800001111", msgCode: "123456", loginType: "01" });
+    expect(result.token).toBe(JWT);
+    expect(result.operNo).toBe("zhuanban6");
+  });
+
+  it("登录成功但 bodyBusi 缺 operNo 时返回空串（由命令层拒绝保存）", async () => {
+    const { fetchImpl } = gateCapture({
+      body: { sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT } },
+    });
+    const result = await loginWithMsgCode(anonConfig, "13800001111", "123456", { fetchImpl });
+    expect(result.operNo).toBe("");
   });
 });

@@ -14,21 +14,14 @@ git clone https://github.com/Nickszy/tourongtong.git
 cd tourongtong
 npm --prefix cli install
 
-# 发送短信验证码
-npm --prefix cli run cli -- login send \
-  --phone <11位手机号> \
-  --operator-id <操作员ID>
+# 发送短信验证码（只需手机号）
+npm --prefix cli run cli -- login send --phone <11位手机号>
 
 # 输入收到的验证码，完成登录
-npm --prefix cli run cli -- login verify \
-  --phone <11位手机号> \
-  --msg-code <短信验证码> \
-  --operator-id <操作员ID>
+npm --prefix cli run cli -- login verify --phone <11位手机号> --msg-code <短信验证码>
 ```
 
-CLI 默认连接 `https://ims.hzbank.com.cn:9110`。验证成功后，token 自动保存在 `cli/.env.local`（已 gitignore，权限 600），后续命令无需手工配置 token。
-
-如 `INVEST_OPERATOR_ID` 已保存在 `.env.local` 或环境变量中，可省略 `--operator-id`。查看全部命令：
+CLI 默认连接 `https://ims.hzbank.com.cn:9110`。登录只需要手机号——操作员 ID（operNo）和 token 是登录成功后由响应返回的，会自动保存在 `cli/.env.local`（已 gitignore，权限 600），后续命令无需任何手工配置。查看全部命令：
 
 ```bash
 npm --prefix cli run cli -- --help
