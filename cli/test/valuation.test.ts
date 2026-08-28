@@ -8,8 +8,17 @@ import {
   normalizeAmount,
   VALUATION_METHODS,
 } from "../src/commands/valuation.js";
+import {
+  buildCashFlowWriteBody,
+  createCashFlowAddPlan,
+  createCashFlowDeletePlan,
+  createCashFlowUpdatePlan,
+  findCashFlowById,
+} from "../src/commands/cashflow.js";
+import { buildProjectCreatePayload, createProjectCreatePlan } from "../src/commands/project.js";
 import { extractLoginToken } from "../src/api/endpoints.js";
-import type { ValuationRecord } from "../src/api/types.js";
+import { buildMultipartBody } from "../src/api/client.js";
+import type { CashFlowDetail, ValuationRecord } from "../src/api/types.js";
 
 function makeRecord(overrides: Partial<ValuationRecord> = {}): ValuationRecord {
   return {
@@ -163,5 +172,209 @@ describe("createValuationAddPlan", () => {
 
   it("非法金额拒绝", () => {
     expect(() => createValuationAddPlan([], "P1", "2026-03-01", "5", "abc", false)).toThrow(/不是有效金额/);
+  });
+});
+
+describe("createCashFlowAddPlan", () => {
+  const base = {
+    counterPartyId: "P1",
+    counterPartyFullName: "某公司",
+    dealDate: "2026-08-12",
+    dealAmt: "100",
+    counterCashFlowType: "18",
+    entityId: "F1",
+    entityFullName: "某基金",
+    entityAccountNo: "111",
+    counterPartyAccountNo: "222",
+    accountType: "2",
+    remark: "",
+  };
+
+  it("合法输入构造 dry-run/apply 计划并归一化金额", () => {
+    const dry = createCashFlowAddPlan({ ...base, apply: false });
+    expect(dry).toMatchObject({ mode: "dry-run", dealAmt: "100", counterCashFlowType: "18" });
+    const apply = createCashFlowAddPlan({ ...base, dealAmt: "1,200.50", apply: true });
+    expect(apply.mode).toBe("apply");
+    expect(apply.dealAmt).toBe("1200.5");
+  });
+
+  it("缺失必填字段或非法日期/金额拒绝", () => {
+    expect(() => createCashFlowAddPlan({ ...base, entityId: "", apply: false })).toThrow(/--entity-id/);
+    expect(() => createCashFlowAddPlan({ ...base, dealDate: "20260812", apply: false })).toThrow(/yyyy-MM-dd/);
+    expect(() => createCashFlowAddPlan({ ...base, dealAmt: "abc", apply: false })).toThrow(/不是有效金额/);
+    expect(() => createCashFlowAddPlan({ ...base, counterCashFlowType: "", apply: false })).toThrow(/现金流类型/);
+  });
+});
+
+describe("createCashFlowUpdatePlan", () => {
+  const record: CashFlowDetail = {
+    id: 90321,
+    dealDate: "2026-08-12",
+    dealAmt: 200,
+    counterCashFlowType: "18",
+    entityId: "F1",
+    entityFullName: "某基金",
+    entityAccountNo: "111",
+    counterPartyAccountNo: "222",
+    entityAccountType: "2",
+  };
+
+  it("金额并发校验通过时构造计划", () => {
+    const plan = createCashFlowUpdatePlan(record, "P1", "200", "300", false);
+    expect(plan).toMatchObject({ mode: "dry-run", cashFlowId: 90321, from: "200", to: "300", dealDate: "2026-08-12" });
+  });
+
+  it("并发不符、同值、非法金额拒绝", () => {
+    expect(() => createCashFlowUpdatePlan(record, "P1", "100", "300", false)).toThrow(/并发校验失败/);
+    expect(() => createCashFlowUpdatePlan(record, "P1", "200", "200", false)).toThrow(/数值相同/);
+    expect(() => createCashFlowUpdatePlan(record, "P1", "200", "abc", false)).toThrow(/不是有效金额/);
+  });
+});
+
+describe("buildCashFlowWriteBody", () => {
+  it("新增：id 为空串，cashFlowType 与 counterCashFlowType 同值", () => {
+    const body = buildCashFlowWriteBody(null, {
+      counterPartyId: "P1",
+      counterPartyFullName: "某公司",
+      dealDate: "2026-08-12",
+      dealAmt: "100",
+      counterCashFlowType: "18",
+      entityId: "F1",
+      entityFullName: "某基金",
+      entityAccountNo: "111",
+      counterPartyAccountNo: "222",
+      accountType: "2",
+      remark: "",
+    }, "");
+    expect(body.id).toBe("");
+    expect(body.cashFlowType).toBe("18");
+    expect(body.entityType).toBe("7");
+    expect(body.prohibitedValue).toBe(1);
+    expect(body.transactionAmount).toBe("100");
+  });
+
+  it("修改：保留记录主键并剔除服务端只读字段（cashFlowType 键不传）", () => {
+    const record: CashFlowDetail = {
+      id: 90321,
+      dealDate: "2026-08-12",
+      dealAmt: 200,
+      currency: "CNY",
+      cashFlowType: "18",
+      counterCashFlowType: "18",
+      entityAccountType: "2",
+      updateTime: "2026-08-28",
+    };
+    const body = buildCashFlowWriteBody(record, {
+      counterPartyId: "P1",
+      counterPartyFullName: "某公司",
+      dealDate: "2026-08-12",
+      dealAmt: "300",
+      counterCashFlowType: "18",
+      entityId: "F1",
+      entityFullName: "某基金",
+      entityAccountNo: "111",
+      counterPartyAccountNo: "222",
+      accountType: "2",
+      remark: "",
+    }, 90321) as unknown as Record<string, unknown>;
+    expect(body.id).toBe(90321);
+    expect(body.dealAmt).toBe("300");
+    expect("cashFlowType" in body && body.cashFlowType === undefined).toBe(true);
+    expect(body.currency).toBeUndefined();
+  });
+});
+
+describe("findCashFlowById", () => {
+  const records: CashFlowDetail[] = [
+    { id: 90321, dealAmt: 200 },
+    { id: 90322, dealAmt: 100 },
+  ];
+
+  it("按 id 唯一命中", () => {
+    expect(findCashFlowById(records, "P1", 90322)?.id).toBe(90322);
+  });
+
+  it("零命中与多命中拒绝", () => {
+    expect(() => findCashFlowById(records, "P1", 99999)).toThrow(/没有 id=99999/);
+    expect(() => findCashFlowById([...records, { id: 90321 }], "P1", 90321)).toThrow(/匹配到 2 条/);
+  });
+});
+
+describe("createCashFlowDeletePlan", () => {
+  const record: CashFlowDetail = { id: 90322, dealDate: "2026-08-28", dealAmt: 300 };
+
+  it("构造 dry-run/apply 计划并快照日期金额", () => {
+    const dry = createCashFlowDeletePlan(record, "P1", false);
+    expect(dry).toMatchObject({ mode: "dry-run", counterPartyId: "P1", cashFlowId: 90322, dealDate: "2026-08-28", dealAmt: "300" });
+    const apply = createCashFlowDeletePlan(record, "P1", true);
+    expect(apply.mode).toBe("apply");
+  });
+
+  it("缺 id 或空值字段仍可构造（快照为空串）", () => {
+    const noAmt = createCashFlowDeletePlan({ id: 90322, dealDate: null, dealAmt: null }, "P1", false);
+    expect(noAmt.dealDate).toBe("");
+    expect(noAmt.dealAmt).toBe("");
+  });
+
+  it("缺 id 拒绝删除", () => {
+    expect(() => createCashFlowDeletePlan({ id: undefined, dealDate: "2026-08-28", dealAmt: 100 }, "P1", true)).toThrow(/缺少 id/);
+  });
+});
+
+describe("createProjectCreatePlan / buildProjectCreatePayload", () => {
+  const base = {
+    projectName: "示例项目A",
+    companyFullName: "示例被投企业股份有限公司",
+    companyNo: "20260101120000001",
+    companySection: "2",
+    establishDate: "1995-08-22",
+    registeredCapital: "46491.984",
+    place: ["12", "1201", "120104"],
+    projectCharge: '["T-USER-1","T-ORG-1","operatorA"]',
+  };
+
+  it("合法输入构造 dry-run/apply 计划", () => {
+    const dry = createProjectCreatePlan({ ...base, apply: false });
+    expect(dry).toMatchObject({ mode: "dry-run", projectName: "示例项目A", companySection: "2" });
+    const apply = createProjectCreatePlan({ ...base, apply: true });
+    expect(apply.mode).toBe("apply");
+    expect(apply.registeredCapital).toBe("46491.984");
+  });
+
+  it("非法输入拒绝（日期/金额/板块/编码级次/负责人）", () => {
+    expect(() => createProjectCreatePlan({ ...base, establishDate: "19950822", apply: false })).toThrow(/yyyy-MM-dd/);
+    expect(() => createProjectCreatePlan({ ...base, registeredCapital: "abc", apply: false })).toThrow(/不是有效金额/);
+    expect(() => createProjectCreatePlan({ ...base, companySection: "abc", apply: false })).toThrow(/板块/);
+    expect(() => createProjectCreatePlan({ ...base, place: ["12"], apply: false })).toThrow(/三级编码/);
+    expect(() => createProjectCreatePlan({ ...base, projectCharge: "", apply: false })).toThrow(/--project-charge/);
+  });
+
+  it("buildProjectCreatePayload 项目简称两键同值且三级地区三键一致", () => {
+    const plan = createProjectCreatePlan({ ...base, apply: true });
+    const { formJson } = buildProjectCreatePayload(plan);
+    expect(formJson["investmanage_common.im_project_base_info_a1.project_name"]).toBe("示例项目A");
+    expect(formJson["investmanage_common.im_sub_project_info_a1.sub_project_name"]).toBe("示例项目A");
+    expect(formJson["investmanage_common.im_invest_subject_matter_a1.company_place"]).toEqual(["12", "1201", "120104"]);
+    expect(formJson["investmanage_common.im_project_base_info_a1.project_charge_no"]).toEqual([["T-USER-1", "T-ORG-1", "operatorA"]]);
+    expect(formJson["investmanage_common.im_project_base_info_a1.industry_category"]).toEqual([]);
+  });
+
+  it("负责人非法 JSON 拒绝", () => {
+    const plan = createProjectCreatePlan({ ...base, projectCharge: "not-json", apply: true });
+    expect(() => buildProjectCreatePayload(plan)).toThrow(/JSON/);
+  });
+});
+
+describe("buildMultipartBody", () => {
+  it("按浏览器契约序列化 multipart（\r\n 分隔 + 结束边界）", () => {
+    const body = buildMultipartBody([
+      { name: "imsCashFlowDetails", value: '{"id":""}' },
+      { name: "modelFlag", value: "2" },
+    ], "BOUNDARY");
+    expect(body).toBe(
+      "--BOUNDARY\r\nContent-Disposition: form-data; name=\"imsCashFlowDetails\"\r\n\r\n{\"id\":\"\"}\r\n"
+      + "--BOUNDARY\r\nContent-Disposition: form-data; name=\"modelFlag\"\r\n\r\n2\r\n"
+      + "--BOUNDARY--\r\n",
+    );
   });
 });

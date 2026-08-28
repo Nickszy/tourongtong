@@ -83,7 +83,7 @@ npm --prefix cli run cli -- project rename \
 
 ### 新增直投项目（高危写操作）
 
-`POST /online/form/workflow/model/create`（flowType=2），项目编号由服务端生成。默认 dry-run，用户确认后才 `--apply`：
+`POST /investManage/online/form/workflow/model/create`（flowType=2），项目编号由服务端生成。默认 dry-run，用户确认后才 `--apply`：
 
 ```bash
 npm --prefix cli run cli -- project create \

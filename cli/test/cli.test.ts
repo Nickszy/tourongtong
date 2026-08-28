@@ -175,6 +175,18 @@ describe("CLI 合约", () => {
     expect(partyOpt?.mandatory).toBe(true);
   });
 
+  it("project 子命令树完整（rename/create/delete）", () => {
+    const program = buildProgram();
+    const projectCmd = program.commands.find((command) => command.name() === "project");
+    const names = projectCmd?.commands.map((command) => command.name()).sort();
+    expect(names).toEqual(["create", "delete", "list", "rename"]);
+    for (const name of ["create", "delete", "rename"]) {
+      const sub = projectCmd?.commands.find((command) => command.name() === name);
+      const apply = sub?.options.find((option) => option.flags.includes("--apply"));
+      expect(apply?.defaultValue).toBe(false);
+    }
+  });
+
   it("login send 只要求手机号（operNo 是登录结果，不是输入）", () => {
     const program = buildProgram();
     const loginCmd = program.commands.find((command) => command.name() === "login");

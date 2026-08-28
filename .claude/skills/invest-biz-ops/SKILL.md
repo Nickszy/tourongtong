@@ -63,7 +63,7 @@ npm run cli -- project list \
 
 ### 2. 新增直投项目（高危写操作，flowType=2）
 
-**接口契约（2026-08-28 生产前端抓包确认）**：`POST /online/form/workflow/model/create`，body `{stepFlag:"", flowType:"2", projectNo:"", formJson, originFormJson}`。formJson 为绑定键值对（项目简称两键同值：`im_project_base_info_a1.project_name` 与 `im_sub_project_info_a1.sub_project_name`），originFormJson 为原始 vModel 值。项目编号由服务端生成（形如 `<服务端生成编号>`，17 位时间戳编号）。
+**接口契约（2026-08-28 生产前端抓包确认）**：`POST /investManage/online/form/workflow/model/create`，body `{stepFlag:"", flowType:"2", projectNo:"", formJson, originFormJson}`。formJson 为绑定键值对（项目简称两键同值：`im_project_base_info_a1.project_name` 与 `im_sub_project_info_a1.sub_project_name`），originFormJson 为原始 vModel 值。项目编号由服务端生成（17 位时间戳编号）。
 
 ```bash
 # dry-run 预览
@@ -123,7 +123,7 @@ npm run cli -- project rename \
 
 **写入语义（已按生产前端契约实现，勿绕过）：**
 
-- 内部用 `getSubProjectInfo` 校验旧名，再用 `form` 模型接口读取完整 `formJsonData`，**原样回传、仅替换项目简称两个绑定字段**（`im_project_base_info_a1.project_name` 与 `im_sub_project_info_a1.sub_project_name`），走 `/online/form/workflow/model/saveData` 保存，最后复读校验。
+- 内部用 `getSubProjectInfo` 校验旧名，再用 `form` 模型接口读取完整 `formJsonData`，**原样回传、仅替换项目简称两个绑定字段**（`im_project_base_info_a1.project_name` 与 `im_sub_project_info_a1.sub_project_name`），走 `/investManage/online/form/workflow/model/saveData` 保存，最后复读校验。
 - 只改“项目简称”，不修改被投企业名称、成员、行业、附件等。
 - `--from` 与当前名称不符、双键不一致、复读失败时均会拒绝，属于正常保护。
 

@@ -61,6 +61,26 @@ export function buildProgram(): Command {
       await runProjectRename(config, options);
     });
   project
+    .command("create")
+    .description("新增直投项目储备（flowType=2，高危：真实创建项目；默认 dry-run）")
+    .requiredOption("--project-name <name>", "项目简称")
+    .requiredOption("--company-full-name <name>", "被投企业全称")
+    .requiredOption("--company-no <no>", "企业编号（系统选企业时生成的 company_no）")
+    .requiredOption("--company-section <code>", "企业板块两位数字编码（\"2\"=深主板）")
+    .requiredOption("--establish-date <date>", "企业成立时间 yyyy-MM-dd")
+    .requiredOption("--registered-capital <amount>", "注册资本(万)")
+    .requiredOption("--place <codes>", "注册地省/市/区三级编码，逗号分隔（如 12,1201,120104）")
+    .requiredOption("--project-charge <json>", "项目负责人三元组 JSON（如 '[\"用户ID\",\"组织ID\",\"operNo\"]'）")
+    .option("--apply", "显式授权创建（真实新增项目并进入储备流程）", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runProjectCreate(config, {
+        ...options,
+        establishDate: parseDate(options.establishDate, "--establish-date"),
+      });
+    });
+
+  project
     .command("delete")
     .description("删除项目（高危不可逆；默认 dry-run，删除前确认编号存在且唯一，删除后复读）")
     .requiredOption("--project-no <no>", "项目编号（由 project list 查得）")
