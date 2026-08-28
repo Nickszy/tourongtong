@@ -17,7 +17,7 @@ export class MissingConfigError extends Error {
   }
 }
 
-export const DEFAULT_BASE_URL = "<IMS_BASE_URL>";
+export const DEFAULT_BASE_URL = "https://ims.hzbank.com.cn:9110";
 
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";

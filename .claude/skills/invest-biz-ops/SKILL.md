@@ -9,7 +9,7 @@ metadata:
 
 # 投融通业务操作
 
-通过 `tourongtong/cli`（invest-cli）操作投融通真实业务系统（地址由 `INVEST_BASE_URL` 提供）。
+通过 `tourongtong/cli`（invest-cli）操作投融通真实业务系统（默认 `https://ims.hzbank.com.cn:9110`）。
 
 > **使用原则**：本 Skill 只调用 invest-cli 已实现的命令。**未封装的写接口一律不得绕过 CLI 自行拼装 HTTP 请求**。真实响应快照放 `cli/snapshots/`（已 gitignore），token/JSESSIONID 绝不写入文件或输出。
 
@@ -30,17 +30,15 @@ cd tourongtong/cli \
 
 CLI 也通过环境变量读取认证（env 优先于 .env.local）：
 
-- `INVEST_BASE_URL`：投融通 IMS 服务地址
 - `INVEST_OPERATOR_ID`：操作员 ID
 - `INVEST_TOKEN`：认证 token（用户粘贴的 JWT）
 
-可选：`INVEST_CORP_ID`、`INVEST_OPER_NO`、`INVEST_JSESSIONID`。
+可选：`INVEST_BASE_URL`（默认 `https://ims.hzbank.com.cn:9110`）、`INVEST_CORP_ID`、`INVEST_OPER_NO`、`INVEST_JSESSIONID`。
 
 操作前在同一命令中 export 并先跑 `config` 确认（token 会被打码）：
 
 ```bash
 cd tourongtong/cli \
-  && export INVEST_BASE_URL='<IMS服务地址>' \
   && export INVEST_OPERATOR_ID='<操作员>' \
   && export INVEST_TOKEN='<token>' \
   && npm run cli -- config

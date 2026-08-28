@@ -10,14 +10,28 @@
 ## 使用
 
 ```bash
-cd cli
-npm install
-export INVEST_BASE_URL='<IMS服务地址>'
-export INVEST_OPERATOR_ID='<操作员ID>'
-export INVEST_TOKEN='<JWT>'
-npm run cli -- --help
+git clone https://github.com/Nickszy/tourongtong.git
+cd tourongtong
+npm --prefix cli install
+
+# 发送短信验证码
+npm --prefix cli run cli -- login send \
+  --phone <11位手机号> \
+  --operator-id <操作员ID>
+
+# 输入收到的验证码，完成登录
+npm --prefix cli run cli -- login verify \
+  --phone <11位手机号> \
+  --msg-code <短信验证码> \
+  --operator-id <操作员ID>
 ```
 
-认证信息也可通过 `cli/.env.local`（已 gitignore）保存；内网系统地址通过 `INVEST_BASE_URL` 配置（代码内置的默认值已脱敏为 `<IMS_BASE_URL>` 占位符，请按实际环境设置）。
+CLI 默认连接 `https://ims.hzbank.com.cn:9110`。验证成功后，token 自动保存在 `cli/.env.local`（已 gitignore，权限 600），后续命令无需手工配置 token。
 
-> 注意：本仓库不包含任何内网地址、凭据或真实业务数据，均为占位符。
+如 `INVEST_OPERATOR_ID` 已保存在 `.env.local` 或环境变量中，可省略 `--operator-id`。查看全部命令：
+
+```bash
+npm --prefix cli run cli -- --help
+```
+
+> 注意：仓库公开提供 IMS 服务地址，但不包含任何用户凭据、token、短信验证码或真实业务数据。

@@ -38,7 +38,7 @@ describe("config", () => {
 
   it("peekConfig 不抛错并应用默认 baseUrl", () => {
     const config = withEnv({}, () => peekConfig());
-    expect(config.baseUrl).toBe("<IMS_BASE_URL>");
+    expect(config.baseUrl).toBe("https://ims.hzbank.com.cn:9110");
   });
 
   it("读取环境变量并去除 baseUrl 尾部斜杠", () => {

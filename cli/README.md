@@ -14,20 +14,51 @@
 npm --prefix cli install
 ```
 
-## 配置（环境变量）
+## 登录（推荐：手机号验证码）
+
+CLI 默认连接 `https://ims.hzbank.com.cn:9110`。首次使用先通过手机号获取短信验证码：
+
+```bash
+# 1. 发送短信验证码
+npm --prefix cli run cli -- login send \
+  --phone <11位手机号> \
+  --operator-id <操作员ID>
+
+# 2. 收到短信后完成登录
+npm --prefix cli run cli -- login verify \
+  --phone <11位手机号> \
+  --msg-code <短信验证码> \
+  --operator-id <操作员ID>
+```
+
+`verify` 成功后会把操作员 ID 和新 token 自动保存到 `cli/.env.local`（文件权限 600，已 gitignore）。后续命令自动加载凭据，不需要手工复制或 export token。
+
+如果 `INVEST_OPERATOR_ID` 已写入 `.env.local` 或环境变量，上述两条命令可省略 `--operator-id`。如机构要求 `corpId`，加 `--corp-id <机构编号>`。
+
+```bash
+# 查看当前登录状态（token 仅显示是否设置，不显示原文）
+npm --prefix cli run cli -- login status
+
+# 清除本地 token
+npm --prefix cli run cli -- login clear
+```
+
+出现 401、`token解析失败` 或 `用户信息失效` 时，不要反复重试旧 token，重新执行 `login send` → `login verify`。
+
+## 备选配置（环境变量）
+
+也可以自行提供认证信息；环境变量优先于 `cli/.env.local`：
 
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
-| `INVEST_BASE_URL` | 是 | 投融通 IMS 服务地址，例如 `<IMS_BASE_URL>` |
+| `INVEST_BASE_URL` | 否 | 默认 `https://ims.hzbank.com.cn:9110` |
 | `INVEST_OPERATOR_ID` | 是 | 操作员 ID |
-| `INVEST_TOKEN` | 是 | 认证 token |
+| `INVEST_TOKEN` | 是 | 认证 token（验证码登录后会自动保存，无需手填） |
 | `INVEST_CORP_ID` | 否 | Cookie corpId |
-| `INVEST_OPER_NO` | 否 | Cookie operNo，缺省用 operatorId |
+| `INVEST_OPER_NO` | 否 | Cookie operNo，缺省使用 operatorId |
 | `INVEST_JSESSIONID` | 否 | Cookie JSESSIONID |
 
-公开版本不包含默认服务地址，请先设置 `INVEST_BASE_URL`。不要把真实 token 写进仓库；推荐在 shell 里 export，或使用不入库的 `.env.local` 自行 source。
-
-查看配置状态（token 打码）：
+不要把真实 token 写入仓库。查看配置状态（token 打码）：
 
 ```bash
 npm --prefix cli run cli -- config
