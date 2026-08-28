@@ -1,0 +1,174 @@
+import type { BizData, Envelope } from "./types.js";
+import type { InvestConfig } from "../config.js";
+
+export class ApiError extends Error {
+  readonly httpStatus?: number;
+  readonly respCode?: string | null;
+  readonly respMsg?: string | null;
+  readonly bizCode?: string | null;
+  readonly bizMessage?: string | null;
+
+  constructor(message: string, detail: { httpStatus?: number; respCode?: string | null; respMsg?: string | null; bizCode?: string | null; bizMessage?: string | null } = {}) {
+    super(message);
+    this.name = "ApiError";
+    this.httpStatus = detail.httpStatus;
+    this.respCode = detail.respCode;
+    this.respMsg = detail.respMsg;
+    this.bizCode = detail.bizCode;
+    this.bizMessage = detail.bizMessage;
+  }
+}
+
+const TIMEOUT_MS = 30_000;
+
+export function buildCookieHeader(config: InvestConfig): string {
+  const parts: string[] = [];
+  if (config.corpId) parts.push(`corpId=${config.corpId}`);
+  if (config.operNo ?? config.operatorId) parts.push(`operNo=${config.operNo ?? config.operatorId}`);
+  if (config.jsessionId) parts.push(`JSESSIONID=${config.jsessionId}`);
+  if (config.token) parts.push(`token=${config.token}`);
+  return parts.join("; ");
+}
+
+export function buildHeaders(config: InvestConfig): Record<string, string> {
+  const headers: Record<string, string> = {
+    "Accept": "application/json, text/plain, */*",
+    "Content-Type": "application/json;charset=UTF-8",
+    "Origin": config.baseUrl,
+    "Referer": `${config.baseUrl}/investManage/web/`,
+  };
+  const cookie = buildCookieHeader(config);
+  if (cookie) headers["Cookie"] = cookie;
+  return headers;
+}
+
+export interface PostJsonOptions {
+  fetchImpl?: typeof fetch;
+  timeoutMs?: number;
+  /** 覆盖默认请求头（网关登录接口不带业务 Cookie 时使用）。 */
+  headersOverride?: Record<string, string>;
+  /** 非 2xx 时仍尝试解析 JSON body 并返回（网关登录接口用 HTTP 500 承载业务错误）。 */
+  parseJsonOnError?: boolean;
+}
+
+/** 对外屏蔽凭据：错误信息与日志永远不包含完整密钥。 */
+export function redact(text: string, sensitiveValues: Array<string | undefined> = []): string {
+  if (!text) return text;
+  let masked = text;
+  for (const value of sensitiveValues) {
+    if (value) masked = masked.split(value).join("<redacted>");
+  }
+  return masked
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "<token>")
+    .replace(/JSESSIONID(?:\s*[:=]\s*|\s+)[^;\s,}"']+/gi, "JSESSIONID=<redacted>")
+    .replace(/token(?:\s*[:=]\s*|\s+)[^;\s,}"']+/gi, "token=<redacted>");
+}
+
+export async function postJson<T = BizData>(
+  config: InvestConfig,
+  path: string,
+  body: Record<string, unknown>,
+  options: PostJsonOptions = {},
+): Promise<Envelope<T>> {
+  const doFetch = options.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? TIMEOUT_MS);
+
+  let response: Response;
+  try {
+    response = await doFetch(`${config.baseUrl}${path}`, {
+      method: "POST",
+      headers: options.headersOverride ?? buildHeaders(config),
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+  } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") {
+      throw new ApiError(`请求超时（${options.timeoutMs ?? TIMEOUT_MS}ms）：POST ${path}`);
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ApiError(`网络请求失败：POST ${path} ${redact(message, [config.token, config.jsessionId])}`, { httpStatus: 0 });
+  } finally {
+    clearTimeout(timer);
+  }
+
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new ApiError(`读取响应失败：${redact(message, [config.token, config.jsessionId])}`, { httpStatus: response.status });
+  }
+
+  let parsed: Envelope<T> | null = null;
+  try {
+    parsed = JSON.parse(text) as Envelope<T>;
+  } catch {
+    parsed = null;
+  }
+
+  if (!response.ok) {
+    // 网关登录接口以 HTTP 500 + JSON body 承载业务错误（如短信频控），允许调用方自行解读。
+    if (options.parseJsonOnError && parsed) {
+      return parsed as Envelope<T>;
+    }
+    throw new ApiError(`HTTP ${response.status} ${response.statusText}：POST ${path} ${redact(text.slice(0, 500), [config.token, config.jsessionId])}`, {
+      httpStatus: response.status,
+    });
+  }
+
+  if (!parsed) {
+    throw new ApiError(`响应不是合法 JSON：POST ${path} ${redact(text.slice(0, 200), [config.token, config.jsessionId])}`, {
+      httpStatus: response.status,
+    });
+  }
+
+  if (parsed.code !== undefined && parsed.code !== 200) {
+    const message = redact(String(parsed.msg ?? ""), [config.token, config.jsessionId]);
+    throw new ApiError(`顶层 code=${parsed.code} ${message}`.trim(), { httpStatus: response.status });
+  }
+
+  return parsed;
+}
+
+/** 统一业务成功判断：data.success === true，业务 code 兼容 "000000" / "200"（缺失时放宽）。
+ * 注意：respCode 为交易码（如 "IMPV0002"）且 respMsg 非空时，respMsg 是业务错误信息，
+ * 即使 success=true 也视为失败——生产接口存在此类「伪成功」响应。 */
+export function assertBizSuccess(
+  data: BizData | null | undefined,
+  sensitiveValues: Array<string | undefined> = [],
+): void {
+  if (!data || typeof data !== "object") {
+    throw new ApiError("响应缺少 data 业务数据");
+  }
+  const okCodes = new Set(["000000", "200"]);
+  const codeOk = data.code === undefined || data.code === null || okCodes.has(String(data.code));
+  // respCode 是交易码回显（非 8000/成功码）且带 respMsg → 业务拒绝（如 IMPV0002 "该估值日期已存在该估值方法！"）
+  const respCodeEcho = data.respCode !== undefined && data.respCode !== null && String(data.respCode) !== "8000" && String(data.respMsg ?? "").trim() !== "";
+  if (!data.success || !codeOk || respCodeEcho) {
+    // 拼接两者保留最具体信息；respMsg（业务拒绝详情）优先展示，message 兜底。
+    const primary = String(data.respMsg || data.message || "未知原因");
+    const secondary = data.respMsg && data.message && data.respMsg !== data.message ? `（${String(data.message)}）` : "";
+    const bizMessage = redact(`${primary}${secondary}`, sensitiveValues);
+    throw new ApiError(
+      `业务失败：${bizMessage}`.trim(),
+      {
+        respCode: data.respCode ?? null,
+        respMsg: data.respMsg ? redact(String(data.respMsg), sensitiveValues) : null,
+        bizCode: data.code ?? null,
+        bizMessage: data.message ? redact(String(data.message), sensitiveValues) : null,
+      },
+    );
+  }
+}
+
+/** 兼容多种分页列表字段名，安全提取数组。 */
+export function extractList(data: BizData, candidates: string[]): Record<string, unknown>[] {
+  for (const key of candidates) {
+    const value = data[key];
+    if (Array.isArray(value)) {
+      return value as Record<string, unknown>[];
+    }
+  }
+  return [];
+}

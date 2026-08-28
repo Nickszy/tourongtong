@@ -1,0 +1,221 @@
+import { Command } from "commander";
+import { loadConfig, peekConfig, DEFAULT_BASE_URL } from "./config.js";
+import { ApiError } from "./api/client.js";
+import { parseOutputFormat } from "./output.js";
+import { runProjectList, runProjectRename } from "./commands/project.js";
+import { runFormFields, runFormSchema } from "./commands/form.js";
+import { runCashFlowList } from "./commands/cashflow.js";
+import { runValuationList, runValuationUpdate } from "./commands/valuation.js";
+import { runLoginSend, runLoginVerify, runLoginStatus, runLoginClear } from "./commands/login.js";
+
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseDate(value: string, optionName: string): string {
+  if (!DATE_PATTERN.test(value)) {
+    throw new Error(`${optionName} 日期格式应为 yyyy-MM-dd，收到：${value}`);
+  }
+  return value;
+}
+
+function parsePositiveInt(value: string, optionName: string, fallback: number): number {
+  const parsed = Number.parseInt(value, 10);
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    throw new Error(`${optionName} 应为正整数，收到：${value}`);
+  }
+  return parsed;
+}
+
+export function buildProgram(): Command {
+  const program = new Command();
+
+  program
+    .name("invest-cli")
+    .description("投融通项目池 CLI（查询命令 + 安全写操作预览）")
+    .version("0.1.0");
+
+  const project = program.command("project").description("项目池");
+  project
+    .command("list")
+    .description("分页查询直投项目列表")
+    .option("--page <number>", "页码，从 1 开始", (value) => parsePositiveInt(value, "--page", 1), 1)
+    .option("--page-size <number>", "每页条数", (value) => parsePositiveInt(value, "--page-size", 10), 10)
+    .option("--project-name <text>", "项目名称筛选")
+    .option("--company-name <text>", "被投企业名称筛选")
+    .option("--project-flow <code>", "项目流程筛选")
+    .option("--project-progress <code>", "项目进度筛选")
+    .option("--project-member <text>", "项目成员筛选")
+    .option("--output <format>", "输出格式 table|json|csv", "table")
+    .action(async (options) => {
+      const config = loadConfig();
+      await runProjectList(config, { ...options, output: parseOutputFormat(options.output) });
+    });
+  project
+    .command("rename")
+    .description("按项目编号安全预览项目改名（默认 dry-run）")
+    .requiredOption("--project-no <no>", "项目编号（精确匹配）")
+    .requiredOption("--from <name>", "当前项目名称，用于并发校验")
+    .requiredOption("--to <name>", "目标项目名称")
+    .option("--apply", "显式授权写入；契约不完整时仍会拒绝", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runProjectRename(config, options);
+    });
+
+  const form = program.command("form").description("工作流表单模型");
+  form
+    .command("schema")
+    .description("查询表单模型配置（conf + 字段解析统计）")
+    .option("--flow-type <code>", "流程类型", "2")
+    .option("--step-flag <flag>", "步骤标识")
+    .option("--flow-node <node>", "流程节点")
+    .action(async (options) => {
+      const config = loadConfig();
+      await runFormSchema(config, options);
+    });
+  form
+    .command("fields")
+    .description("解析并列出表单字段")
+    .option("--flow-type <code>", "流程类型", "2")
+    .option("--step-flag <flag>", "步骤标识")
+    .option("--flow-node <node>", "流程节点")
+    .option("--output <format>", "输出格式 table|json|csv", "table")
+    .action(async (options) => {
+      const config = loadConfig();
+      await runFormFields(config, { ...options, output: parseOutputFormat(options.output) });
+    });
+
+  const cashflow = program.command("cashflow").description("现金流");
+  cashflow
+    .command("list")
+    .description("分页查询投资人现金流明细；不传 --counter-cash-flow-type（或传空串）时查询该对手方全量类型")
+    .option("--counter-cash-flow-type <code>", "对手方现金流类型编码；省略或传空串=全量（编码字典见 ims_cash_flow_relation，示例 2/3-1/3-2）", "")
+    .requiredOption("--counter-party-id <id>", "交易对手 ID")
+    .requiredOption("--start-date <date>", "交易开始日期 yyyy-MM-dd")
+    .requiredOption("--end-date <date>", "交易结束日期 yyyy-MM-dd")
+    .option("--deal-date <date>", "精确交易日期 yyyy-MM-dd")
+    .option("--counter-party-type <code>", "交易对手类型")
+    .option("--account-type <code>", "账户类型")
+    .option("--model-flag <flag>", "模式标识", "2")
+    .option("--page <number>", "页码，从 1 开始", (value) => parsePositiveInt(value, "--page", 1), 1)
+    .option("--page-size <number>", "每页条数", (value) => parsePositiveInt(value, "--page-size", 10), 10)
+    .option("--output <format>", "输出格式 table|json|csv", "table")
+    .action(async (options) => {
+      const config = loadConfig();
+      await runCashFlowList(config, {
+        ...options,
+        startDate: parseDate(options.startDate, "--start-date"),
+        endDate: parseDate(options.endDate, "--end-date"),
+        dealDate: options.dealDate ? parseDate(options.dealDate, "--deal-date") : undefined,
+        output: parseOutputFormat(options.output),
+      });
+    });
+
+  const valuation = program.command("valuation").description("项目估值");
+  valuation
+    .command("list")
+    .description("分页查询项目估值记录")
+    .requiredOption("--project-no <no>", "项目编号")
+    .option("--page <number>", "页码，从 1 开始", (value) => parsePositiveInt(value, "--page", 1), 1)
+    .option("--page-size <number>", "每页条数", (value) => parsePositiveInt(value, "--page-size", 20), 20)
+    .option("--output <format>", "输出格式 table|json|csv", "table")
+    .action(async (options) => {
+      const config = loadConfig();
+      await runValuationList(config, { ...options, output: parseOutputFormat(options.output) });
+    });
+  valuation
+    .command("update")
+    .description("按估值日期安全修改公司估值（默认 dry-run；IMPV0002 按项目+日期覆盖式更新）")
+    .requiredOption("--project-no <no>", "项目编号")
+    .requiredOption("--valued-date <date>", "估值日期 yyyy-MM-dd（业务定位键，必须唯一命中一条记录）")
+    .requiredOption("--from <amount>", "当前公司估值(万)，用于并发校验")
+    .requiredOption("--to <amount>", "目标公司估值(万)")
+    .option("--apply", "显式授权写入", false)
+    .action(async (options) => {
+      const config = loadConfig();
+      await runValuationUpdate(config, {
+        ...options,
+        valuedDate: parseDate(options.valuedDate, "--valued-date"),
+      });
+    });
+
+  const login = program.command("login").description("短信验证码登录（凭据自动保存 cli/.env.local，已 gitignore）");
+  login
+    .command("send")
+    .description("发送短信验证码")
+    .requiredOption("--phone <number>", "11 位手机号")
+    .option("--operator-id <id>", "操作员 ID（缺省读 INVEST_OPERATOR_ID/.env.local）")
+    .option("--corp-id <id>", "机构编号（缺省读 INVEST_CORP_ID/.env.local）")
+    .action(async (options) => {
+      const config = peekConfig();
+      await runLoginSend(config, { phone: options.phone, operatorId: options.operatorId, corpId: options.corpId });
+    });
+  login
+    .command("verify")
+    .description("验证码登录，成功后 token 自动保存到 cli/.env.local")
+    .requiredOption("--phone <number>", "11 位手机号")
+    .requiredOption("--msg-code <code>", "短信验证码")
+    .option("--operator-id <id>", "操作员 ID（缺省读 INVEST_OPERATOR_ID/.env.local）")
+    .option("--corp-id <id>", "机构编号（缺省读 INVEST_CORP_ID/.env.local，登录成功后一并保存）")
+    .action(async (options) => {
+      const config = peekConfig();
+      await runLoginVerify(config, {
+        phone: options.phone,
+        msgCode: options.msgCode,
+        operatorId: options.operatorId,
+        corpId: options.corpId,
+      });
+    });
+  login
+    .command("status")
+    .description("查看当前凭据状态（token 打码）")
+    .action(() => {
+      runLoginStatus();
+    });
+  login
+    .command("clear")
+    .description("清除已保存的 token")
+    .action(() => {
+      runLoginClear();
+    });
+
+  program
+    .command("config")
+    .description("查看当前配置状态（不显示密钥）")
+    .action(() => {
+      const config = peekConfig();
+      const masked = (value?: string) => (value ? `<已设置，长度 ${value.length}>` : "未设置");
+      const lines = [
+        `baseUrl:      ${config.baseUrl || DEFAULT_BASE_URL}`,
+        `operatorId:   ${config.operatorId || "未设置"}`,
+        `token:        ${masked(config.token)}`,
+        `corpId:       ${config.corpId ?? "未设置"}`,
+        `operNo:       ${config.operNo ?? "未设置"}`,
+        `JSESSIONID:   ${config.jsessionId ? "<已设置>" : "未设置"}`,
+      ];
+      process.stdout.write(`${lines.join("\n")}\n`);
+    });
+
+  return program;
+}
+
+export async function main(argv: string[]): Promise<number> {
+  const program = buildProgram();
+  try {
+    await program.parseAsync(argv, { from: "user" });
+    return 0;
+  } catch (error) {
+    if (error instanceof Error) {
+      process.stderr.write(`错误：${error.message}\n`);
+      return 1;
+    }
+    process.stderr.write(`未知错误：${String(error)}\n`);
+    return 1;
+  }
+}
+
+const isDirectRun = process.argv[1]?.replace(/\\/g, "/").endsWith("main.ts") ?? false;
+if (isDirectRun) {
+  void main(process.argv.slice(2)).then((code) => {
+    process.exitCode = code;
+  });
+}

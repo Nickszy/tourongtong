@@ -1,0 +1,8 @@
+# 本地调试产生的环境文件与响应快照，绝不提交
+.env
+.env.*
+*.local
+snapshots/
+*.log
+
+node_modules/
