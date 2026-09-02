@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError, assertBizSuccess, buildCookieHeader, postJson, redact } from "../src/api/client.js";
+import { ApiError, assertBizSuccess, buildCookieHeader, fetchCompletePages, postJson, redact } from "../src/api/client.js";
 import type { InvestConfig } from "../src/config.js";
 
 const config: InvestConfig = {
@@ -87,6 +87,40 @@ describe("assertBizSuccess", () => {
 
   it("data 为空抛错", () => {
     expect(() => assertBizSuccess(null)).toThrow(ApiError);
+  });
+});
+
+describe("fetchCompletePages", () => {
+  it("按 total 完整读取超过 500 条", async () => {
+    const source = Array.from({ length: 620 }, (_, id) => ({ id: id + 1 }));
+    const pages: number[] = [];
+    const records = await fetchCompletePages({
+      pageSize: 100,
+      fetchPage: async (pageNo, pageSize) => {
+        pages.push(pageNo);
+        return { records: source.slice((pageNo - 1) * pageSize, pageNo * pageSize), total: source.length };
+      },
+    });
+    expect(records).toHaveLength(620);
+    expect(pages).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it("达到防御上限或空页早停时拒绝返回截断结果；并发新增导致 total 增长时仍按首屏快照读取", async () => {
+    await expect(fetchCompletePages({
+      pageSize: 2,
+      maxPages: 2,
+      fetchPage: async () => ({ records: [{ id: 1 }, { id: 2 }] }),
+    })).rejects.toThrow(/防御上限/);
+
+    await expect(fetchCompletePages({
+      pageSize: 2,
+      fetchPage: async (pageNo) => ({ records: pageNo === 1 ? [{ id: 1 }, { id: 2 }] : [{ id: 3 }], total: pageNo === 1 ? 3 : 4 }),
+    })).resolves.toHaveLength(3);
+
+    await expect(fetchCompletePages({
+      pageSize: 2,
+      fetchPage: async (pageNo) => ({ records: pageNo === 1 ? [{ id: 1 }] : [], total: 3 }),
+    })).rejects.toThrow(/提前返回空页/);
   });
 });
 

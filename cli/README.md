@@ -1,8 +1,8 @@
 # invest-cli
 
-投融通项目池 CLI。位置固定在 `tourongtong/cli/`，后续调试都在这里进行。
+投融通（IMS）直投项目安全操作 CLI。它不是独立分发物：唯一支持的安装方式是完整克隆仓库，并让同版本的 `.claude/skills/invest-biz-ops/` 编排本目录中的执行器。
 
-查询命令为只读操作。所有写操作（项目新增/删除/改名、现金流增改删、估值增改删）默认只做 dry-run 预览；只有显式传入 `--apply` 才会写入，且都带并发校验（`--from`/`--expect-date`）和写后复读校验，任一校验失败即 fail closed、拒绝发送写请求。
+CLI 负责确定性的认证、查询、预览、正式执行与复读校验。所有写命令默认只做预览；只有针对当前预览明确确认后才使用 `--apply`。企业自动选择、估值自动勾稽和缺账户自动创建等契约未完成能力会 fail closed，不得绕过 CLI。
 
 ## 环境要求
 
@@ -11,7 +11,8 @@
 ## 安装
 
 ```bash
-npm --prefix cli install
+npm --prefix cli ci
+npm --prefix cli run self-check
 ```
 
 ## 登录（手机号验证码）
@@ -72,43 +73,14 @@ npm --prefix cli run cli -- project list \
 
 ```bash
 npm --prefix cli run cli -- project rename \
-  --project-no TEST-PROJECT-001 \
-  --from "示例项目A" \
-  --to "示例项目B"
+  --project-no 20260715210543629 \
+  --from "杭州日报" \
+  --to "杭州晚报"
 ```
 
 默认只查询并显示差异，不发送写请求。命令会调用网页端同源的 `POST /investManage/investManager/getSubProjectInfo`，按项目编号精确读取详情并校验旧名称；输出中会明确显示被投企业保持不变。
 
-`--apply` 是写入的必要但非充分条件：改名按生产前端契约实现——读取完整 `formJsonData` 原样回传、仅替换项目简称两个绑定字段，写后复读校验；校验失败会 fail closed。不要尝试绕过该保护，也不要用列表记录 ID 猜测子项目 ID。
-
-### 新增直投项目（高危写操作）
-
-`POST /investManage/online/form/workflow/model/create`（flowType=2），项目编号由服务端生成。默认 dry-run，用户确认后才 `--apply`：
-
-```bash
-npm --prefix cli run cli -- project create \
-  --project-name "示例项目A" \
-  --company-full-name "示例被投企业股份有限公司" \
-  --company-no 20260101120000001 \
-  --company-section 2 \
-  --establish-date 1995-08-22 \
-  --registered-capital 46491.984 \
-  --place "12,1201,120104" \
-  --project-charge '["用户ID","组织ID","operNo"]'
-# 确认预览后加 --apply 写入；写后自动 project list 复读新项目编号
-```
-
-- `--company-no` 来自系统「选择企业」步骤生成的编号；`--project-charge` 是项目负责人三元组 JSON（用户 ID/组织 ID/operNo，与页面「项目负责人」一致）。
-- 同名项目服务端拒绝（「项目名称已存在」）。
-
-### 删除项目（高危不可逆）
-
-`POST /investManage/project/deleteProjectInfoByIds`。删除前从列表确认编号存在且唯一，删除后复读确认消失：
-
-```bash
-npm --prefix cli run cli -- project delete --project-no <项目编号>          # 预览
-npm --prefix cli run cli -- project delete --project-no <项目编号> --apply  # 用户明确确认后执行
-```
+`--apply` 是写入的必要但非充分条件：当前网页端保存会提交完整 `formJson`，在尚未证明局部更新安全、或未取得可无损回传的完整编辑数据时，CLI 会拒绝执行。不要尝试绕过该保护，也不要用列表记录 ID 猜测子项目 ID。
 
 ### 表单模型
 
@@ -120,54 +92,34 @@ npm --prefix cli run cli -- form fields --flow-type 2 --output table
 ### 现金流
 
 ```bash
-# 查询（推荐省略 --counter-cash-flow-type 查全量类型）
 npm --prefix cli run cli -- cashflow list \
-  --counter-party-id TEST-PROJECT-002 \
+  --counter-cash-flow-type 18 \
+  --counter-party-id 20260416085136683 \
   --start-date 2026-03-04 --end-date 2026-05-08 \
   --page 1 --page-size 10
-
-# 新增（multipart 契约；默认 dry-run，确认后 --apply；写后复读确认新记录）
-npm --prefix cli run cli -- cashflow add \
-  --counter-party-id <项目编号> \
-  --counter-party-full-name "<对手方全称>" \
-  --deal-date 2026-08-28 --deal-amt 100 \
-  --counter-cash-flow-type 18 \
-  --entity-id <资金主体编号> --entity-full-name "<资金主体全称>" \
-  --entity-account-no "<主体账户号>" --counter-party-account-no "<对手方账户号>"
-
-# 修改金额（除金额外全字段取服务器当前值；--from 并发校验）
-npm --prefix cli run cli -- cashflow update \
-  --counter-party-id <项目编号> --cash-flow-id <id> --from 100 --to 300
-
-# 删除（高危不可逆；--expect-date 并发保护）
-npm --prefix cli run cli -- cashflow delete \
-  --counter-party-id <项目编号> --cash-flow-id <id> --expect-date <交易日期>
 ```
 
 ### 估值
 
 ```bash
-npm --prefix cli run cli -- valuation list --project-no TEST-PROJECT-002
-npm --prefix cli run cli -- valuation detail --project-no <项目编号> --valuation-id <id>
-
-# 修改（按估值日期唯一命中；--from 并发校验；写后复读）
 npm --prefix cli run cli -- valuation update \
-  --project-no <项目编号> --valued-date 2025-06-01 --from "25000.00" --to "26000"
+  --project-no <项目编号> --valued-date 2025-06-01 \
+  --from 25000 --to 26000 \
+  --from-project-valuation 2375 --project-valuation 2470
 
-# 新增（估值方法：1=可比公司法 2=上市公司 3=新一轮融资 4=自定义估值 5=现金流折现）
 npm --prefix cli run cli -- valuation add \
-  --project-no <项目编号> --valued-date 2026-12-31 --valuation-method 4 --company-valuation 999
-
-# 删除（高危不可逆；--expect-date 并发保护）
-npm --prefix cli run cli -- valuation delete \
-  --project-no <项目编号> --valuation-id <id> --expect-date <估值日期>
+  --project-no <项目编号> --valued-date 2026-12-31 \
+  --valuation-method 4 --company-valuation 999 --project-valuation 95
 ```
+
+`projectValuation` 的权威计算规则尚未确认，CLI 不会从持股比例自动推导；新增和修改必须同时明确提供目标项目估值，否则失败关闭。
 
 ## 开发
 
 ```bash
 npm --prefix cli run typecheck   # tsc --noEmit
 npm --prefix cli test            # vitest run
+npm --prefix cli run self-check  # 仓库结构、版本、帮助与登录状态自检
 npm --prefix cli run cli -- --help
 ```
 
@@ -175,4 +127,4 @@ npm --prefix cli run cli -- --help
 
 - 真实响应快照放 `cli/snapshots/`（已 gitignore），不提交。
 - 错误输出统一脱敏 token/JSESSIONID。
-- 所有写操作默认 dry-run，显式 `--apply` 才写入；写后自动复读校验。
+- 写操作（create/saveData/upload/估值录入）留待确认测试租户后实现，将默认 dry-run 并要求显式 `--apply`。

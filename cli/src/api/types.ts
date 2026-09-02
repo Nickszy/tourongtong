@@ -168,9 +168,13 @@ export interface ValuationUpdatePlan {
   projectNo: string;
   valuationId: number;
   valuedDate: string;
+  valuationMethod: string;
   /** 服务器当前公司估值（校验基准）。 */
-  from: string;
-  to: string;
+  companyValuationFrom: string;
+  companyValuationTo: string;
+  projectValuationFrom: string;
+  projectValuationTo: string;
+  projectValuationSource: "user-input";
 }
 
 /** 估值新增计划（IMPV0002 无 id = 新增；默认 dry-run，--apply 才写入）。 */
@@ -180,6 +184,8 @@ export interface ValuationAddPlan {
   valuedDate: string;
   valuationMethod: string;
   companyValuation: string;
+  projectValuation: string;
+  projectValuationSource: "user-input";
 }
 
 /** 估值删除计划（IMPV0004 按 id 删除；默认 dry-run，--apply 才写入）。 */

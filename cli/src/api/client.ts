@@ -176,6 +176,46 @@ export function extractList(data: BizData, candidates: string[]): Record<string,
   return [];
 }
 
+export interface CompletePageOptions<T> {
+  pageSize?: number;
+  /** 防御上限只用于阻止失控接口；触发时必须报错，绝不返回截断结果。 */
+  maxPages?: number;
+  fetchPage: (pageNo: number, pageSize: number) => Promise<{ records: T[]; total?: number | null }>;
+}
+
+/**
+ * 按接口 total/终止条件完整翻页。任何 total 漂移、空页早停或防御上限都会报错，
+ * 避免用不完整列表做唯一性、删除、差值或复读校验。
+ */
+export async function fetchCompletePages<T>(options: CompletePageOptions<T>): Promise<T[]> {
+  const pageSize = options.pageSize ?? 100;
+  const maxPages = options.maxPages ?? 10_000;
+  if (!Number.isInteger(pageSize) || pageSize <= 0) throw new Error(`pageSize 应为正整数，收到：${pageSize}`);
+  if (!Number.isInteger(maxPages) || maxPages <= 0) throw new Error(`maxPages 应为正整数，收到：${maxPages}`);
+
+  const all: T[] = [];
+  let expectedTotal: number | undefined;
+  for (let pageNo = 1; pageNo <= maxPages; pageNo += 1) {
+    const page = await options.fetchPage(pageNo, pageSize);
+    if (typeof page.total === "number") {
+      if (!Number.isInteger(page.total) || page.total < 0) throw new Error(`分页接口返回非法 total=${page.total}`);
+      if (expectedTotal === undefined) expectedTotal = page.total;
+    }
+    all.push(...page.records);
+
+    if (expectedTotal !== undefined) {
+      if (all.length >= expectedTotal) {
+        if (all.length !== expectedTotal) throw new Error(`分页返回 ${all.length} 条但 total=${expectedTotal}，数据重复或契约异常`);
+        return all;
+      }
+      if (page.records.length === 0) throw new Error(`分页在第 ${pageNo} 页提前返回空页，仅取得 ${all.length}/${expectedTotal} 条`);
+    } else if (page.records.length < pageSize) {
+      return all;
+    }
+  }
+  throw new Error(`完整分页达到防御上限 ${maxPages} 页仍未结束，拒绝返回截断列表`);
+}
+
 // ---------- multipart/form-data（现金流写入接口契约，2026-08-28 生产抓包确认） ----------
 
 export interface MultipartPart {

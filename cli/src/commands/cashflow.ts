@@ -1,8 +1,10 @@
+import { fetchCompletePages } from "../api/client.js";
 import { addInvestorCashFlow, deleteInvestorCashFlow, editInvestorCashFlow, extractCashFlowList, pageInvestorCashFlow } from "../api/endpoints.js";
 import type { CashFlowAddPlan, CashFlowDeletePlan, CashFlowDetail, CashFlowUpdatePlan } from "../api/types.js";
 import type { Column, OutputFormat } from "../output.js";
 import { printResult } from "../output.js";
 import type { InvestConfig } from "../config.js";
+import { createPendingAccountPlan } from "./account.js";
 import { normalizeAmount } from "./valuation.js";
 
 const COLUMNS: Column[] = [
@@ -260,25 +262,26 @@ function printCashFlowUpdatePlan(plan: CashFlowUpdatePlan): void {
   process.stdout.write(`${lines.join("\n")}\n`);
 }
 
-/** 拉取该项目全量现金流（分页聚合到 500 条上限，供按 id/并发校验定位）。 */
-async function fetchAllCashFlow(config: InvestConfig, counterPartyId: string): Promise<CashFlowDetail[]> {
-  const pageSize = 100;
-  const all: CashFlowDetail[] = [];
-  for (let page = 1; page <= 5; page += 1) {
-    const data = await pageInvestorCashFlow(config, {
-      counterCashFlowType: "",
-      counterPartyId,
-      dealStartDate: "2000-01-01",
-      dealEndDate: "2099-12-31",
-      pageNo: page,
-      pageSize,
-      modelFlag: "2",
-    });
-    const records = extractCashFlowList(data);
-    all.push(...records);
-    if (records.length < pageSize) break;
-  }
-  return all;
+/** 拉取该项目全量现金流；触发防御上限或分页漂移时抛错，绝不静默截断。 */
+export async function fetchAllCashFlow(config: InvestConfig, counterPartyId: string): Promise<CashFlowDetail[]> {
+  return fetchCompletePages({
+    pageSize: 100,
+    fetchPage: async (pageNo, pageSize) => {
+      const data = await pageInvestorCashFlow(config, {
+        counterCashFlowType: "",
+        counterPartyId,
+        dealStartDate: "2000-01-01",
+        dealEndDate: "2099-12-31",
+        pageNo,
+        pageSize,
+        modelFlag: "2",
+      });
+      return {
+        records: extractCashFlowList(data),
+        total: typeof data.total === "number" ? data.total : null,
+      };
+    },
+  });
 }
 
 async function verifyCashFlowUpdate(
@@ -310,17 +313,39 @@ export async function runCashFlowAdd(config: InvestConfig, options: {
   counterCashFlowType: string;
   entityId: string;
   entityFullName: string;
-  entityAccountNo: string;
-  counterPartyAccountNo: string;
+  entityAccountNo?: string;
+  counterPartyAccountNo?: string;
   counterPartyAccountName?: string;
   accountType: string;
   remark: string;
   apply?: boolean;
 }): Promise<void> {
-  const plan = createCashFlowAddPlan({ ...options, apply: options.apply === true });
+  if (!options.entityAccountNo?.trim() || !options.counterPartyAccountNo?.trim()) {
+    const plan = createPendingAccountPlan({
+      ownerId: options.entityId,
+      ownerType: "7",
+      accountType: options.accountType,
+      accountNo: options.entityAccountNo,
+      includeCashFlowStep: true,
+    });
+    process.stdout.write(`${JSON.stringify(plan, null, 2)}\n`);
+    if (options.apply) {
+      throw new Error("现金流正式执行已失败关闭：缺少账户时需要 listAccountInfo/getAccountListByType/addAccountByType 的完整契约；当前不会猜账号、创建账户或盲目重试");
+    }
+    process.stdout.write("结果：仅预览，未写入。步骤 1 的账户契约待抓包，因此步骤 2 现金流被阻断。\n");
+    return;
+  }
+  const plan = createCashFlowAddPlan({
+    ...options,
+    entityAccountNo: options.entityAccountNo,
+    counterPartyAccountNo: options.counterPartyAccountNo,
+    apply: options.apply === true,
+  });
   printCashFlowAddPlan(plan);
   if (!options.apply) return;
 
+  const beforeRecords = await fetchAllCashFlow(config, plan.counterPartyId);
+  const beforeIds = new Set(beforeRecords.map((record) => record.id).filter((id): id is number => typeof id === "number"));
   await addInvestorCashFlow(config, buildCashFlowWriteBody(null, {
     counterPartyId: plan.counterPartyId,
     counterPartyFullName: options.counterPartyFullName,
@@ -335,16 +360,19 @@ export async function runCashFlowAdd(config: InvestConfig, options: {
     remark: plan.remark,
   }, ""), "2");
 
-  // 写后复读：确认同日期同金额记录已出现。
+  // 写后复读：必须由写前/写后 id 差集唯一证明新记录，旧的同日期同金额记录不能冒充成功。
   const records = await fetchAllCashFlow(config, plan.counterPartyId);
-  const created = records.find((record) =>
-    record.dealDate === plan.dealDate
+  const created = records.filter((record) =>
+    typeof record.id === "number"
+    && !beforeIds.has(record.id)
+    && record.dealDate === plan.dealDate
     && normalizeAmount(record.dealAmt) === normalizeAmount(plan.dealAmt)
     && String(record.counterCashFlowType ?? "") === plan.counterCashFlowType);
-  if (!created) {
-    throw new Error(`复读校验失败：未在项目现金流中找到 日期=${plan.dealDate} 金额=${plan.dealAmt} 的新记录，请人工检查`);
+  if (created.length !== 1) {
+    throw new Error(`复读校验失败：写前/写后 id 差集中匹配到 ${created.length} 条新现金流（预期 1 条），结果不确定，请人工检查且不要盲目重试`);
   }
-  process.stdout.write(`结果：现金流新增成功，已复读确认（新记录 id=${created.id ?? "?"}）。\n`);
+  const createdRecord = created[0];
+  process.stdout.write(`结果：现金流新增成功，已用 id 差集复读确认（新记录 id=${createdRecord?.id ?? "?"}）。\n`);
 }
 
 /** 修改现金流金额（默认 dry-run，--apply 写入；除金额外全字段取服务器当前值原样回传）。 */

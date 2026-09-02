@@ -1,6 +1,7 @@
-import { createDirectProject, deleteProjectInfoByIds, extractProjectList, fetchDirectProjectFormModel, getSubProjectInfo, pageDirectImsProject, saveDirectProjectForm } from "../api/endpoints.js";
+import { fetchCompletePages } from "../api/client.js";
+import { deleteProjectInfoByIds, extractProjectList, fetchDirectProjectFormModel, getSubProjectInfo, pageDirectImsProject, saveDirectProjectForm } from "../api/endpoints.js";
 import { PROJECT_NAME_KEYS } from "../api/types.js";
-import type { ProjectCreatePlan, ProjectDeletePlan, ProjectRenamePlan, ProjectRenameSnapshot, SubProjectInfoData } from "../api/types.js";
+import type { ProfileFieldChange, ProfileUpdatePlan, ProjectCreatePlan, ProjectDeletePlan, ProjectRenamePlan, ProjectRenameSnapshot, SubProjectInfoData } from "../api/types.js";
 import type { Column, OutputFormat } from "../output.js";
 import { printResult } from "../output.js";
 import type { InvestConfig } from "../config.js";
@@ -215,9 +216,194 @@ export async function runProjectRename(config: InvestConfig, options: {
   process.stdout.write(`结果：改名成功，已复读确认两个项目简称字段均为“${plan.to}”。\n`);
 }
 
+// ---------- 项目概况补齐（安全写操作） ----------
+
+/**
+ * 云深处科技的已核实概况信息。
+ * 仅包含用户确认、公开信息与表单字典均已确认的字段；枚举含义未确认的企业阶段、专精特新和来源渠道不在此命令中写入。
+ */
+export const YUNSHENCHU_PROFILE_VALUES = {
+  establishDate: "2017-11-28",
+  registeredCapital: "37800.00",
+  place: ["33", "3301", "330106"],
+  industry: ["16", "17", "05"],
+  mainOperations: "四足机器人、人形机器人及核心零部件研发生产销售",
+  projectDescription: "云深处科技股份有限公司成立于2017年11月28日，注册资本37800万元人民币，注册地址为浙江省杭州市西湖区，是一家聚焦具身智能技术创新的四足仿生机器人研发商，专业从事四足机器人、人形机器人及核心零部件的研发、生产、销售和服务，国家级高新技术企业，被称为\"杭州六小龙\"之一。2025年7月完成近5亿元融资（含Pre-IPO轮，投资方含国家人工智能产业投资基金等），科创板IPO申请已获受理，拟募资25.03亿元。",
+} as const;
+
+const YUNSHENCHU_PROFILE_KEY_GROUPS: Array<{ field: string; keys: string[]; to: string | string[] }> = [
+  {
+    field: "成立时间",
+    keys: ["investmanage_common.im_invest_subject_matter_a1.establish_date"],
+    to: YUNSHENCHU_PROFILE_VALUES.establishDate,
+  },
+  {
+    field: "注册资本（万元）",
+    keys: ["investmanage_common.im_invest_subject_matter_a1.company_registered_capital"],
+    to: YUNSHENCHU_PROFILE_VALUES.registeredCapital,
+  },
+  {
+    field: "注册地",
+    keys: ["investmanage_common.im_invest_subject_matter_a1.company_place"],
+    to: [...YUNSHENCHU_PROFILE_VALUES.place],
+  },
+  {
+    field: "项目所在地",
+    keys: ["investmanage_common.im_sub_project_info_a1.project_location"],
+    to: [...YUNSHENCHU_PROFILE_VALUES.place],
+  },
+  {
+    field: "所属行业",
+    keys: [
+      "investmanage_common.im_invest_subject_matter_a1.company_industry",
+      "investmanage_common.im_project_base_info_a1.industry_category",
+      "investmanage_common.im_sub_project_info_a1.industry_category",
+    ],
+    to: [...YUNSHENCHU_PROFILE_VALUES.industry],
+  },
+  {
+    field: "主营业务",
+    keys: [
+      "investmanage_common.im_project_base_info_a1.main_operations_or_products",
+      "investmanage_common.im_sub_project_info_a1.main_product",
+    ],
+    to: YUNSHENCHU_PROFILE_VALUES.mainOperations,
+  },
+  {
+    field: "项目简介",
+    keys: ["investmanage_common.im_sub_project_info_a1.project_desc"],
+    to: YUNSHENCHU_PROFILE_VALUES.projectDescription,
+  },
+];
+
+function valueIsBlank(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim() === "";
+  return Array.isArray(value) && value.length === 0;
+}
+
+function valuesEqual(left: unknown, right: string | string[]): boolean {
+  if (Array.isArray(right)) return Array.isArray(left) && JSON.stringify(left) === JSON.stringify(right);
+  return left === right;
+}
+
+function cloneProfileValue(value: string | string[]): string | string[] {
+  return Array.isArray(value) ? [...value] : value;
+}
+
+/**
+ * 为云深处构造「仅填空」的概况更新计划。
+ * 任何目标绑定键已有不同的非空值均拒绝，避免意外覆盖人工维护的信息；已与目标一致的键不重复写入。
+ */
+export function createYunShenChuProfilePlan(
+  projectNo: string,
+  formJsonData: Record<string, unknown> | null | undefined,
+  apply: boolean,
+): ProfileUpdatePlan {
+  if (!formJsonData || typeof formJsonData !== "object" || Array.isArray(formJsonData)) {
+    throw new Error("详情表单未返回完整 formJsonData，拒绝写入");
+  }
+
+  const changes: ProfileFieldChange[] = [];
+  for (const group of YUNSHENCHU_PROFILE_KEY_GROUPS) {
+    const missing = group.keys.filter((key) => !(key in formJsonData));
+    if (missing.length > 0) {
+      throw new Error(`详情表单缺少“${group.field}”绑定字段 ${missing.join("、")}，拒绝写入`);
+    }
+    const conflicting = group.keys.filter((key) => !valueIsBlank(formJsonData[key]) && !valuesEqual(formJsonData[key], group.to));
+    if (conflicting.length > 0) {
+      const actual = conflicting.map((key) => `${key}=“${JSON.stringify(formJsonData[key])}”`).join("；");
+      throw new Error(`“${group.field}”已有非空值且与计划不同：${actual}，拒绝覆盖`);
+    }
+    const keysToUpdate = group.keys.filter((key) => !valuesEqual(formJsonData[key], group.to));
+    if (keysToUpdate.length > 0) {
+      changes.push({
+        field: group.field,
+        keys: keysToUpdate,
+        from: keysToUpdate.map((key) => formJsonData[key]),
+        to: cloneProfileValue(group.to),
+      });
+    }
+  }
+
+  if (changes.length === 0) throw new Error("云深处概况字段已均为目标值，无需修改");
+  return { mode: apply ? "apply" : "dry-run", projectNo, changes };
+}
+
+/** 将已校验计划应用到完整表单数据，并在写入前再次执行仅填空/目标一致校验。 */
+export function buildYunShenChuProfileFormJson(
+  formJsonData: Record<string, unknown> | null | undefined,
+  plan: ProfileUpdatePlan,
+): Record<string, unknown> {
+  if (!formJsonData || typeof formJsonData !== "object" || Array.isArray(formJsonData)) {
+    throw new Error("详情表单未返回完整 formJsonData，拒绝写入");
+  }
+  const formJson = { ...formJsonData };
+  for (const change of plan.changes) {
+    for (const key of change.keys) {
+      if (!(key in formJson)) throw new Error(`写入前表单缺少“${change.field}”绑定字段 ${key}，拒绝写入`);
+      if (!valueIsBlank(formJson[key]) && !valuesEqual(formJson[key], change.to)) {
+        throw new Error(`写入前并发校验失败：“${change.field}”的 ${key} 已变为“${JSON.stringify(formJson[key])}”，拒绝覆盖`);
+      }
+      formJson[key] = cloneProfileValue(change.to);
+    }
+  }
+  return formJson;
+}
+
+function printProfileUpdatePlan(plan: ProfileUpdatePlan): void {
+  const lines = [
+    `模式：${plan.mode}`,
+    `项目编号：${plan.projectNo}`,
+    "写入原则：完整表单原样回传；仅填充当前为空的已确认概况字段；已有不同非空值一律拒绝覆盖。",
+  ];
+  for (const change of plan.changes) {
+    lines.push(`${change.field}：${JSON.stringify(change.from)} → ${JSON.stringify(change.to)}（${change.keys.length} 个绑定键）`);
+  }
+  lines.push(plan.mode === "dry-run"
+    ? "结果：仅预览，未发送写请求。确认无误后加 --apply 执行写入。"
+    : "结果：开始写入，写后将复读校验全部绑定键。");
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+async function assertYunShenChuProject(config: InvestConfig, projectNo: string): Promise<void> {
+  const snapshot = createProjectRenameSnapshotFromDetail(await getSubProjectInfo(config, { projectNo }), projectNo);
+  if (snapshot.projectName !== "云深处") {
+    throw new Error(`项目名称校验失败：编号 ${projectNo} 当前为“${snapshot.projectName}”，不是“云深处”，拒绝套用云深处概况数据`);
+  }
+}
+
+/** 写后复读：确认每个实际变更绑定键均等于计划目标值。 */
+async function verifyYunShenChuProfileUpdate(config: InvestConfig, plan: ProfileUpdatePlan): Promise<void> {
+  const verified = await fetchDirectProjectFormModel(config, { projectNo: plan.projectNo });
+  const formJson = verified.formJsonData;
+  const failures = plan.changes.flatMap((change) =>
+    change.keys.filter((key) => !valuesEqual(formJson?.[key], change.to)).map((key) => `${key}=“${JSON.stringify(formJson?.[key])}”`),
+  );
+  if (failures.length > 0) {
+    throw new Error(`写入响应成功但复读校验失败：${failures.join("；")}`);
+  }
+}
+
+/** 补齐指定“云深处”项目已确认的概况空字段；默认 dry-run，--apply 才保存。 */
+export async function runYunShenChuProfileUpdate(config: InvestConfig, options: { projectNo: string; apply?: boolean }): Promise<void> {
+  const projectNo = options.projectNo.trim();
+  if (!projectNo) throw new Error("--project-no 不能为空");
+
+  await assertYunShenChuProject(config, projectNo);
+  const model = await fetchDirectProjectFormModel(config, { projectNo });
+  const plan = createYunShenChuProfilePlan(projectNo, model.formJsonData, options.apply === true);
+  printProfileUpdatePlan(plan);
+  if (!options.apply) return;
+
+  await saveDirectProjectForm(config, { projectNo, formJson: buildYunShenChuProfileFormJson(model.formJsonData, plan) });
+  await verifyYunShenChuProfileUpdate(config, plan);
+  process.stdout.write(`结果：云深处概况补齐成功，已复读确认 ${plan.changes.length} 项字段的全部绑定键。\n`);
+}
+
 // ---------- 新增直投项目（model/create flowType=2，2026-08-28 生产抓包确认） ----------
 
-/** 企业板块编码（语义按公开市场板块，不确定时由用户显式提供）。 */
+/** 企业板块编码（抓包：天津九安医疗=深主板 "2"；语义按公开市场板块，不确定时由用户显式提供）。 */
 export const COMPANY_SECTION_OPTIONS: Record<string, string> = {
   "1": "沪主板",
   "2": "深主板",
@@ -258,11 +444,13 @@ export function createProjectCreatePlan(options: {
   }
   const projectCharge = options.projectCharge.trim();
   if (!projectCharge) throw new Error("--project-charge 不能为空（项目负责人三元组）");
+  const companyNo = options.companyNo.trim();
+  if (!companyNo) throw new Error("--company-no 不能为空；必须来自已确认的企业主数据选择结果");
   return {
     mode: options.apply ? "apply" : "dry-run",
     projectName,
     companyFullName,
-    companyNo: options.companyNo.trim(),
+    companyNo,
     companySection: options.companySection,
     establishDate: options.establishDate,
     registeredCapital: normalizePlanAmount(capitalRaw),
@@ -279,13 +467,13 @@ function printProjectCreatePlan(plan: ProjectCreatePlan): void {
   const lines = [
     `模式：${plan.mode}`,
     `新增项目简称：${plan.projectName}`,
-    `被投企业：${plan.companyFullName}`,
-    `企业编号：${plan.companyNo || "（自动生成）"}`,
-    `企业板块：${plan.companySection}（${COMPANY_SECTION_OPTIONS[plan.companySection] ?? "未知"}）`,
-    `成立时间：${plan.establishDate}，注册资本(万)：${plan.registeredCapital}`,
-    `注册地/项目所在地：${plan.place.join(" / ")}`,
-    `项目负责人：${plan.projectCharge}`,
-    "其余字段：行业/来源按空数组提交，融资历史与附件不携带；项目编号由服务端生成。",
+    `被投企业：${plan.companyFullName}（来源：用户提供的已复核企业主数据）`,
+    `企业编号：${plan.companyNo}（来源：企业选择器稳定标识；CLI 当前不提供自动企业查询）`,
+    `企业板块：${plan.companySection}（${COMPANY_SECTION_OPTIONS[plan.companySection] ?? "未知"}；来源：用户输入，待企业接口权威返回）`,
+    `成立时间：${plan.establishDate}，注册资本(万)：${plan.registeredCapital}（来源：用户输入，待企业接口权威返回）`,
+    `注册地/项目所在地：${plan.place.join(" / ")}（来源：用户输入）`,
+    `项目负责人：${plan.projectCharge}（来源：用户输入）`,
+    "系统固定值：行业/来源为空数组，融资历史与附件不携带；项目编号由服务端生成。",
   ];
   if (plan.mode === "dry-run") {
     lines.push("结果：仅预览，未发送写请求。确认无误后加 --apply 执行写入。");
@@ -302,7 +490,7 @@ export function buildProjectCreatePayload(plan: ProjectCreatePlan): { formJson: 
     throw new Error(`--project-charge 不是合法 JSON：${plan.projectCharge}（应为三元组数组）`);
   }
   if (!Array.isArray(chargeTuple)) {
-    throw new Error(`--project-charge 应为 JSON 数组（如 ["用户ID","组织ID","operNo"]，三元组），收到：${plan.projectCharge}`);
+    throw new Error(`--project-charge 应为 JSON 数组（如 ["T200000000","T2O...","operNo"]，三元组），收到：${plan.projectCharge}`);
   }
   const formJson: Record<string, unknown> = {
     "investmanage_common.im_invest_subject_matter_a1.company_no": plan.companyNo,
@@ -339,22 +527,23 @@ export function buildProjectCreatePayload(plan: ProjectCreatePlan): { formJson: 
   return { formJson, originFormJson };
 }
 
-async function verifyProjectCreate(config: InvestConfig, projectName: string): Promise<string> {
-  const data = await pageDirectImsProject(config, {
-    pageNo: 1,
-    pageSize: 20,
-    projectName,
+async function fetchAllProjects(
+  config: InvestConfig,
+  filters: { projectName?: string; companyName?: string } = {},
+): Promise<Record<string, unknown>[]> {
+  return fetchCompletePages({
+    pageSize: 100,
+    fetchPage: async (pageNo, pageSize) => {
+      const data = await pageDirectImsProject(config, { pageNo, pageSize, ...filters });
+      const nested = data.data && typeof data.data === "object" && !Array.isArray(data.data)
+        ? data.data as Record<string, unknown>
+        : undefined;
+      const total = typeof data.total === "number"
+        ? data.total
+        : typeof nested?.total === "number" ? nested.total : null;
+      return { records: extractProjectList(data), total };
+    },
   });
-  const records = extractProjectList(data);
-  const matches = records.filter((record) => firstString(record, PROJECT_LIST_NAME_KEYS) === projectName);
-  if (matches.length === 0) {
-    throw new Error(`复读校验失败：项目列表中没有名称为“${projectName}”的新项目，请人工检查`);
-  }
-  const projectNo = firstString(matches[0] as Record<string, unknown>, PROJECT_NO_KEYS) ?? "";
-  if (!projectNo) {
-    throw new Error(`复读校验失败：新项目“${projectName}”缺少项目编号，请人工检查`);
-  }
-  return projectNo;
 }
 
 /**
@@ -377,15 +566,8 @@ export async function runProjectCreate(config: InvestConfig, options: {
   printProjectCreatePlan(plan);
   if (!options.apply) return;
 
-  const payload = buildProjectCreatePayload(plan);
-  await createDirectProject(config, {
-    flowType: "2",
-    projectNo: "",
-    formJson: payload.formJson,
-    originFormJson: payload.originFormJson,
-  });
-  const projectNo = await verifyProjectCreate(config, plan.projectName);
-  process.stdout.write(`结果：项目新增成功，已复读确认（新项目编号=${projectNo}）。\n`);
+  // 当前没有已验证的企业主数据查询/按 stable id 复读端点：预览可展示调用者已取得的字段，正式创建必须失败关闭。
+  throw new Error("项目正式创建已失败关闭：企业主数据选择器的查询 URL、稳定标识复读和字段权威来源尚未形成脱敏契约 fixture。请先补齐前端抓包；不得把 project list 或自由文本当作企业主数据");
 }
 
 // ---------- 项目删除（deleteProjectInfoByIds，高危不可逆） ----------
@@ -395,12 +577,7 @@ async function findProjectByNo(
   config: InvestConfig,
   projectNo: string,
 ): Promise<Record<string, unknown>> {
-  const data = await pageDirectImsProject(config, {
-    pageNo: 1,
-    pageSize: 50,
-    projectName: "",
-  });
-  const records = extractProjectList(data);
+  const records = await fetchAllProjects(config);
   const matches = records.filter((record) => firstString(record, PROJECT_NO_KEYS) === projectNo);
   if (matches.length === 0) {
     throw new Error(`项目列表中没有编号为 ${projectNo} 的项目，拒绝继续`);
@@ -441,12 +618,7 @@ function printProjectDeletePlan(plan: ProjectDeletePlan): void {
 }
 
 async function verifyProjectDelete(config: InvestConfig, projectNo: string): Promise<void> {
-  const data = await pageDirectImsProject(config, {
-    pageNo: 1,
-    pageSize: 50,
-    projectName: "",
-  });
-  const records = extractProjectList(data);
+  const records = await fetchAllProjects(config);
   if (records.some((record) => firstString(record, PROJECT_NO_KEYS) === projectNo)) {
     throw new Error(`写入响应成功但复读校验失败：项目 ${projectNo} 仍在列表中，请人工检查`);
   }

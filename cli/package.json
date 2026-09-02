@@ -3,15 +3,18 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "投融通项目池只读查询 CLI",
+  "description": "投融通（IMS）直投项目安全操作 CLI：查询、预览、确认写入与复读校验",
   "engines": {
     "node": ">=20"
   },
   "scripts": {
     "cli": "tsx src/main.ts",
     "dev": "tsx src/main.ts",
+    "help": "tsx src/main.ts --help",
+    "self-check": "node ../scripts/check-invest-install.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test && npm run self-check"
   },
   "dependencies": {
     "commander": "^14.0.2"

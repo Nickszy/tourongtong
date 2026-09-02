@@ -25,6 +25,14 @@ import { fileURLToPath } from "node:url";
 
 const ENV_LOCAL_KEYS = ["INVEST_BASE_URL", "INVEST_OPERATOR_ID", "INVEST_TOKEN", "INVEST_CORP_ID", "INVEST_OPER_NO", "INVEST_JSESSIONID"] as const;
 
+export type EnvLocalKey = typeof ENV_LOCAL_KEYS[number];
+export type CredentialSource = "cli/.env.local" | "环境变量" | "环境变量 + cli/.env.local" | "无";
+
+export interface ResolvedInvestConfig {
+  config: InvestConfig;
+  sourceByKey: Partial<Record<EnvLocalKey, "environment" | "cli/.env.local">>;
+}
+
 /** .env.local 位置固定在 cli/ 目录（与 package.json 同级），已被 .gitignore 排除。 */
 export function envLocalPath(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -71,15 +79,37 @@ function mergedFromEnv(env: Record<string, string | undefined>, fromFile: Record
 }
 
 function readEnv(env: Record<string, string | undefined>): InvestConfig {
+  return resolveConfig(env).config;
+}
+
+/** 解析配置及每个字段的实际来源；只返回来源标签，不返回任何额外密钥内容。 */
+export function resolveConfig(env: Record<string, string | undefined> = process.env): ResolvedInvestConfig {
   const merged = readEnvLocal(env);
+  const sourceByKey: ResolvedInvestConfig["sourceByKey"] = {};
+  for (const key of ENV_LOCAL_KEYS) {
+    if (env[key]?.trim()) sourceByKey[key] = "environment";
+    else if (merged[key]?.trim()) sourceByKey[key] = "cli/.env.local";
+  }
   const baseUrl = merged["INVEST_BASE_URL"]?.trim() || DEFAULT_BASE_URL;
   const operatorId = merged["INVEST_OPERATOR_ID"]?.trim() || "";
   const token = merged["INVEST_TOKEN"]?.trim() || "";
   const corpId = merged["INVEST_CORP_ID"]?.trim() || undefined;
   const operNo = merged["INVEST_OPER_NO"]?.trim() || undefined;
   const jsessionId = merged["INVEST_JSESSIONID"]?.trim() || undefined;
+  return {
+    config: { baseUrl: baseUrl.replace(/\/+$/, ""), operatorId, token, corpId, operNo, jsessionId },
+    sourceByKey,
+  };
+}
 
-  return { baseUrl: baseUrl.replace(/\/+$/, ""), operatorId, token, corpId, operNo, jsessionId };
+export function describeCredentialSource(resolved: ResolvedInvestConfig): CredentialSource {
+  const sources = new Set([
+    resolved.sourceByKey.INVEST_OPERATOR_ID,
+    resolved.sourceByKey.INVEST_TOKEN,
+  ].filter(Boolean));
+  if (sources.size === 0) return "无";
+  if (sources.size === 1) return sources.has("environment") ? "环境变量" : "cli/.env.local";
+  return "环境变量 + cli/.env.local";
 }
 
 /**

@@ -27,9 +27,9 @@ describe("extractProjectList", () => {
 
 describe("project rename safety", () => {
   const record = {
-    projectNo: "TEST-PROJECT-001",
-    projectName: "示例项目A",
-    companyName: "示例被投企业",
+    projectNo: "20260715210543629",
+    projectName: "杭州日报",
+    companyName: "杭州日报报业集团（杭州日报社）",
     industryName: "智能硬件",
   };
   const config: InvestConfig = {
@@ -45,26 +45,26 @@ describe("project rename safety", () => {
 
   it("按项目编号精确定位并只生成项目名差异", () => {
     const snapshot = createProjectRenameSnapshot([record], record.projectNo);
-    const plan = createProjectRenamePlan(snapshot, "示例项目A", "示例项目B", false);
+    const plan = createProjectRenamePlan(snapshot, "杭州日报", "杭州晚报", false);
     expect(plan.mode).toBe("dry-run");
     expect(plan.changes).toEqual([
-      { field: "projectName", from: "示例项目A", to: "示例项目B" },
+      { field: "projectName", from: "杭州日报", to: "杭州晚报" },
     ]);
     expect(JSON.stringify(plan)).not.toContain("company_name");
-    expect(plan.companyName).toBe("示例被投企业");
+    expect(plan.companyName).toBe("杭州日报报业集团（杭州日报社）");
   });
 
   it("旧名称变化、缺少名称或多条匹配时 fail closed", () => {
     const snapshot = createProjectRenameSnapshot([record], record.projectNo);
-    expect(() => createProjectRenamePlan(snapshot, "旧名称", "示例项目B", false)).toThrow(/旧名称校验失败/);
+    expect(() => createProjectRenamePlan(snapshot, "旧名称", "杭州晚报", false)).toThrow(/旧名称校验失败/);
     expect(() => createProjectRenameSnapshot([{ projectNo: record.projectNo }], record.projectNo)).toThrow(/缺少项目名称/);
     expect(() => createProjectRenameSnapshot([record, { ...record }], record.projectNo)).toThrow(/匹配到 2 条/);
   });
 
   it("拒绝空名称和相同名称", () => {
     const snapshot = createProjectRenameSnapshot([record], record.projectNo);
-    expect(() => createProjectRenamePlan(snapshot, "示例项目A", " ", false)).toThrow(/--to 不能为空/);
-    expect(() => createProjectRenamePlan(snapshot, "示例项目A", "示例项目A", false)).toThrow(/无需修改/);
+    expect(() => createProjectRenamePlan(snapshot, "杭州日报", " ", false)).toThrow(/--to 不能为空/);
+    expect(() => createProjectRenamePlan(snapshot, "杭州日报", "杭州日报", false)).toThrow(/无需修改/);
   });
 
   it("从精确详情响应构造快照并校验项目编号", () => {
@@ -76,8 +76,8 @@ describe("project rename safety", () => {
         projectFullName: record.companyName,
       },
     }, record.projectNo);
-    expect(snapshot.projectName).toBe("示例项目A");
-    expect(snapshot.companyName).toBe("示例被投企业");
+    expect(snapshot.projectName).toBe("杭州日报");
+    expect(snapshot.companyName).toBe("杭州日报报业集团（杭州日报社）");
     expect(() => createProjectRenameSnapshotFromDetail({
       success: true,
       imSubProjectInfo: { projectNo: "other", subProjectName: record.projectName },
@@ -106,8 +106,8 @@ describe("project rename safety", () => {
 
     await runProjectRename(config, {
       projectNo: record.projectNo,
-      from: "示例项目A",
-      to: "示例项目B",
+      from: "杭州日报",
+      to: "杭州晚报",
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -155,8 +155,8 @@ describe("project rename safety", () => {
             formJsonData: isVerificationRead
               ? {
                 ...originalFormJson,
-                "investmanage_common.im_project_base_info_a1.project_name": "示例项目B",
-                "investmanage_common.im_sub_project_info_a1.sub_project_name": "示例项目B",
+                "investmanage_common.im_project_base_info_a1.project_name": "杭州晚报",
+                "investmanage_common.im_sub_project_info_a1.sub_project_name": "杭州晚报",
               }
               : originalFormJson,
           },
@@ -171,8 +171,8 @@ describe("project rename safety", () => {
         });
         expect(body.formJson).toEqual({
           ...originalFormJson,
-          "investmanage_common.im_project_base_info_a1.project_name": "示例项目B",
-          "investmanage_common.im_sub_project_info_a1.sub_project_name": "示例项目B",
+          "investmanage_common.im_project_base_info_a1.project_name": "杭州晚报",
+          "investmanage_common.im_sub_project_info_a1.sub_project_name": "杭州晚报",
         });
         return new Response(JSON.stringify({ code: 200, data: { success: true, code: "200" } }), {
           status: 200,
@@ -186,8 +186,8 @@ describe("project rename safety", () => {
 
     await runProjectRename(config, {
       projectNo: record.projectNo,
-      from: "示例项目A",
-      to: "示例项目B",
+      from: "杭州日报",
+      to: "杭州晚报",
       apply: true,
     });
 
@@ -277,14 +277,14 @@ describe("匿名登录请求契约（生产登录页 /gate/web/）", () => {
 
   it("login 提交 phone+msgCode+loginType=01，operNo/token 从 bodyBusi 提取", async () => {
     const { fetchImpl, getInit } = gateCapture({
-      body: { sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT, operNo: "demoOper" } },
+      body: { sysRspHead: { code: "00000000000" }, bodyBusi: { token: JWT, operNo: "zhuanban6" } },
     });
     const result = await loginWithMsgCode(anonConfig, "13800001111", "123456", { fetchImpl });
     const headers = getInit()?.headers as Record<string, string>;
     expect(headers["Cookie"]).toBeUndefined();
     expect(JSON.parse(String(getInit()?.body))).toEqual({ phone: "13800001111", msgCode: "123456", loginType: "01" });
     expect(result.token).toBe(JWT);
-    expect(result.operNo).toBe("demoOper");
+    expect(result.operNo).toBe("zhuanban6");
   });
 
   it("登录成功但 bodyBusi 缺 operNo 时返回空串（由命令层拒绝保存）", async () => {
